@@ -208,6 +208,42 @@ async function checkSample(file = 'owlfolio-sample.xlsx', label = 'template-samp
   log(`  대시보드 알림 칸: ${JSON.stringify(more.valueRanges[0].values?.[0]?.[0] ?? '')}`);
   log(`  핵심 값 B14~B25: ${JSON.stringify((more.valueRanges[1].values || []).map((r) => r[0]))}`);
 }
+// Does sorting the typed trade rows break the array formulas beside them? Uses the same sort the menu's
+// "Sort range" uses (SortRangeRequest). Test A sorts only the typed columns A:L; test B also takes the
+// formula columns M:P into the sorted range.
+async function sortTest(lastCol, label) {
+  const id = await upload('owlfolio-sample-shuffled.xlsx', 'sort-' + label);
+  const meta = await api(SHEETS + id + '?fields=sheets(properties(sheetId,title))');
+  const input = meta.sheets.find((x) => x.properties.title === '입력');
+  const get = async (r) => (await api(`${SHEETS}${id}/values/${encodeURIComponent(r)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`)).values || [];
+  const snap = async (when) => {
+    let verdict;
+    for (let i = 0; i < 20; i++) {
+      verdict = (await get("'검증'!A2"))[0]?.[0];
+      if (typeof verdict === 'string' && /일치|다른 항목/.test(verdict)) break;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    const rows = await get("'입력'!A5:P21");
+    const dates = rows.map((r) => String(r[0] ?? '').slice(0, 12));
+    const sorted = dates.every((d, i) => i === 0 || dates[i - 1] <= d);
+    const cells = rows.flatMap((r) => r.slice(12, 16));
+    const errs = cells.filter((v) => typeof v === 'string' && v.startsWith('#'));
+    const filled = rows.filter((r) => r[12] !== undefined && r[12] !== '').length;
+    log(`  ${when}: 검증 ${JSON.stringify(verdict)}, 날짜순 ${sorted ? '예' : '아니오'}, 옆 수식 칸 오류 ${errs.length}개${errs.length ? ' (' + errs[0] + ')' : ''}, 종목명 칸이 찬 줄 ${filled}/${rows.length}`, typeof verdict === 'string' && verdict.startsWith('모두 일치') && errs.length === 0);
+    log(`    첫 세 줄: ${rows.slice(0, 3).map((r) => [String(r[0]).slice(0, 12), r[2], r[3] || '-', r[12] || '-', r[13] ?? '-'].join(' / ')).join(' | ')}`);
+  };
+  log(`정렬 시험 ${label}: 입력 A5:${lastCol}1004 를 날짜(A열) 오름차순으로`);
+  await snap('정렬 전');
+  try {
+    await api(SHEETS + id + ':batchUpdate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requests: [{ sortRange: {
+        range: { sheetId: input.properties.sheetId, startRowIndex: 4, endRowIndex: 1004, startColumnIndex: 0, endColumnIndex: lastCol === 'L' ? 12 : 16 },
+        sortSpecs: [{ dimensionIndex: 0, sortOrder: 'ASCENDING' }] } }] }) });
+    log('  정렬 요청 받아들여짐', true);
+  } catch (e) { log(`  정렬 요청 거부: ${String(e.message).slice(0, 200)}`, false); }
+  await new Promise((r) => setTimeout(r, 3000));
+  await snap('정렬 뒤');
+}
 async function perf(kind) {
   const t0 = Date.now();
   const id = await upload(`perf-${kind}.xlsx`, `perf-${kind}`);
@@ -250,6 +286,8 @@ $('read').onclick = run(() => read());
 $('write').onclick = run(write);
 $('wake').onclick = run(wake);
 $('checkSample').onclick = run(() => checkSample());
+$('sortL').onclick = run(() => sortTest('L', 'typed-only'));
+$('sortP').onclick = run(() => sortTest('P', 'with-formulas'));
 $('checkShuffled').onclick = run(() => checkSample('owlfolio-sample-shuffled.xlsx', 'template-shuffled'));
 $('perfRow').onclick = run(() => perf('row'));
 $('perfDate').onclick = run(() => perf('date'));
