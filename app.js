@@ -187,9 +187,10 @@ async function wake() {
 }
 // The real template, built by the ported builder with its invented sample trades. Its check sheet compares
 // 26 values computed in Python with what the sheet's formulas give once Google Sheets has calculated them.
-async function checkSample() {
+async function checkSample(file = 'owlfolio-sample.xlsx', label = 'template-sample') {
   const t0 = Date.now();
-  const id = await upload('owlfolio-sample.xlsx', 'template-sample');
+  log(`양식 확인: ${file}`);
+  const id = await upload(file, label);
   await setZone(id);
   const rng = (r) => `${SHEETS}${id}/values/${encodeURIComponent(r)}?valueRenderOption=UNFORMATTED_VALUE`;
   let verdict;
@@ -248,7 +249,8 @@ $('find').onclick = run(find);
 $('read').onclick = run(() => read());
 $('write').onclick = run(write);
 $('wake').onclick = run(wake);
-$('checkSample').onclick = run(checkSample);
+$('checkSample').onclick = run(() => checkSample());
+$('checkShuffled').onclick = run(() => checkSample('owlfolio-sample-shuffled.xlsx', 'template-shuffled'));
 $('perfRow').onclick = run(() => perf('row'));
 $('perfDate').onclick = run(() => perf('date'));
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
