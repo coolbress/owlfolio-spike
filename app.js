@@ -244,7 +244,19 @@ function redirectLogin(how, prompt) {
   log(`B: 구글로 페이지 이동 (${how}, prompt=${prompt || '없음'})`);
   const q = new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT, response_type: 'token', scope: SCOPE, state });
   if (prompt) q.set('prompt', prompt);
+  // With several Google accounts on the phone, Google cannot answer prompt=none unless it is told which one.
+  const hint = store.get('hint');
+  if (hint) q.set('login_hint', hint);
+  log(`B: 계정 힌트 ${hint ? '있음' : '없음'}`);
   location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
+}
+// Which account this is, kept on this phone only and never written to the log. drive.file is enough to ask.
+async function saveHint() {
+  try {
+    const r = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)');
+    if (r.user?.emailAddress) { store.set('hint', r.user.emailAddress); log('계정 힌트 저장함 (이 폰에만, 기록에는 적지 않음)', true); }
+    else log('계정 힌트를 받지 못함', false);
+  } catch (e) { log(`계정 힌트 실패: ${String(e.message || e).slice(0, 80)}`, false); }
 }
 // Returns true when this page load is the way back from Google.
 function takeRedirectAnswer() {
@@ -270,6 +282,7 @@ window.addEventListener('load', () => {
   $('modeB').textContent = modeB ? 'B 방식 끄기 (지금 켜짐)' : 'B 방식 켜기 (지금 꺼짐)';
   if (!t) return;
   log(`지난 토큰: 받은 지 ${ago(Date.now() - t.at)}, ${t.exp > Date.now() ? '아직 유효' : '끝남'}`);
+  if (t.exp > Date.now() && !store.get('hint')) saveHint();
   if (t.exp > Date.now() || back) return;
   if (modeB) {
     // Test 5 with method B: leave for Google and come back without any screen. One try only, never a loop.
