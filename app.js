@@ -173,6 +173,16 @@ async function write() {
   log(`${row}번째 줄에 한 줄 씀`, true);
   await poll(s.id, 'owl_trade_count', before, '계산된 거래 수');
 }
+// Writes one spare cell, then reads again: does an edit make NOW() and GOOGLEFINANCE recalculate?
+async function wake() {
+  const s = store.get('sheet');
+  if (!s) { log('시트가 없습니다', false); return; }
+  await api(`${SHEETS}${s.id}/values/${encodeURIComponent('Contract!D1')}?valueInputOption=RAW`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [[new Date().toISOString()]] }) });
+  log('빈 칸 하나 씀 (Contract!D1)', true);
+  await new Promise((r) => setTimeout(r, 3000));
+  await read('깨운 뒤 3초');
+}
 async function perf(kind) {
   const t0 = Date.now();
   const id = await upload(`perf-${kind}.xlsx`, `perf-${kind}`);
@@ -210,6 +220,7 @@ $('create').onclick = run(create);
 $('find').onclick = run(find);
 $('read').onclick = run(() => read());
 $('write').onclick = run(write);
+$('wake').onclick = run(wake);
 $('perfRow').onclick = run(() => perf('row'));
 $('perfDate').onclick = run(() => perf('date'));
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
