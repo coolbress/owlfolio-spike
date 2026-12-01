@@ -185,6 +185,28 @@ async function wake() {
   await new Promise((r) => setTimeout(r, 3000));
   await read('깨운 뒤 3초');
 }
+// The real template, built by the ported builder with its invented sample trades. Its check sheet compares
+// 26 values computed in Python with what the sheet's formulas give once Google Sheets has calculated them.
+async function checkSample() {
+  const t0 = Date.now();
+  const id = await upload('owlfolio-sample.xlsx', 'template-sample');
+  await setZone(id);
+  const rng = (r) => `${SHEETS}${id}/values/${encodeURIComponent(r)}?valueRenderOption=UNFORMATTED_VALUE`;
+  let verdict;
+  for (let i = 0; i < 40; i++) {
+    verdict = (await api(rng("'검증'!A2"))).values?.[0]?.[0];
+    if (typeof verdict === 'string' && /일치|다른 항목/.test(verdict)) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  log(`검증 시트 판정: ${JSON.stringify(verdict)} (올린 뒤 ${Date.now() - t0}ms)`, typeof verdict === 'string' && verdict.startsWith('모두 일치'));
+  const rows = (await api(rng("'검증'!A5:D30"))).values || [];
+  const bad = rows.filter((r) => r[3] !== '일치');
+  log(`  항목 ${rows.length}개 중 일치 ${rows.length - bad.length}개`, bad.length === 0 && rows.length === 26);
+  bad.forEach((r) => log(`  다름: ${r[0]} | 따로 계산 ${r[1]} | 시트 ${r[2]} | ${r[3]}`, false));
+  const more = await api(`${SHEETS}${id}/values:batchGet?ranges=${encodeURIComponent("'대시보드'!B2")}&ranges=${encodeURIComponent("'환율과 목록'!B14:B25")}&valueRenderOption=UNFORMATTED_VALUE`);
+  log(`  대시보드 알림 칸: ${JSON.stringify(more.valueRanges[0].values?.[0]?.[0] ?? '')}`);
+  log(`  핵심 값 B14~B25: ${JSON.stringify((more.valueRanges[1].values || []).map((r) => r[0]))}`);
+}
 async function perf(kind) {
   const t0 = Date.now();
   const id = await upload(`perf-${kind}.xlsx`, `perf-${kind}`);
@@ -226,6 +248,7 @@ $('find').onclick = run(find);
 $('read').onclick = run(() => read());
 $('write').onclick = run(write);
 $('wake').onclick = run(wake);
+$('checkSample').onclick = run(checkSample);
 $('perfRow').onclick = run(() => perf('row'));
 $('perfDate').onclick = run(() => perf('date'));
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
