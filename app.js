@@ -1,0 +1,213 @@
+// Throwaway spike for owlfolio. Answers coolbress/owlfolio#4. Not product code.
+'use strict';
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const GSHEET = 'application/vnd.google-apps.spreadsheet';
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k, d = null) => { try { return JSON.parse(localStorage.getItem('spike.' + k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem('spike.' + k, JSON.stringify(v)),
+};
+
+// ---------------------------------------------------------------- log
+function log(msg, ok) {
+  const t = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const mark = ok === true ? '✓ ' : ok === false ? '✗ ' : '  ';
+  const lines = store.get('log', []);
+  lines.push(`${t} ${mark}${msg}`);
+  store.set('log', lines.slice(-400));
+  render();
+}
+function render() {
+  $('log').innerHTML = store.get('log', []).map((l) => {
+    const cls = l.includes('✓ ') ? 'ok' : l.includes('✗ ') ? 'bad' : '';
+    return `<div class="${cls}">${l.replace(/</g, '&lt;')}</div>`;
+  }).join('');
+}
+const ago = (ms) => ms < 0 ? '-' : ms < 120000 ? `${Math.round(ms / 1000)}초` : ms < 7200000 ? `${Math.round(ms / 60000)}분` : `${(ms / 3600000).toFixed(1)}시간`;
+
+// ---------------------------------------------------------------- token
+let client = null;
+let pending = null;
+function token() {
+  const t = store.get('token');
+  return t && t.exp > Date.now() + 30000 ? t.value : null;
+}
+function initClient() {
+  const cid = store.get('cid');
+  if (!cid) { log('클라이언트 ID 를 먼저 저장하세요', false); return false; }
+  if (!window.google?.accounts?.oauth2) { log('구글 로그인 스크립트가 아직 안 불렸습니다. 잠시 뒤 다시', false); return false; }
+  if (client) return true;
+  client = google.accounts.oauth2.initTokenClient({
+    client_id: cid,
+    scope: SCOPE,
+    callback: (r) => {
+      if (r.error) { log(`토큰 실패: ${r.error} ${r.error_description || ''}`, false); pending?.reject(r); pending = null; return; }
+      const granted = google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE);
+      store.set('token', { value: r.access_token, exp: Date.now() + r.expires_in * 1000, at: Date.now() });
+      log(`토큰 받음 (${pending?.how || '?'}), ${Math.round(r.expires_in / 60)}분 유효, drive.file 허용: ${granted}, 받는 데 ${Date.now() - (pending?.t0 || Date.now())}ms`, granted);
+      pending?.resolve(r.access_token); pending = null;
+    },
+    error_callback: (e) => { log(`토큰 창 오류 (${pending?.how || '?'}): ${e.type} ${e.message || ''}`, false); pending?.reject(e); pending = null; },
+  });
+  return true;
+}
+function ask(how, prompt) {
+  if (!initClient()) return Promise.reject(new Error('no client'));
+  return new Promise((resolve, reject) => {
+    pending = { resolve, reject, how, t0: Date.now() };
+    client.requestAccessToken(prompt === undefined ? {} : { prompt });
+  });
+}
+async function need() {
+  return token() || ask('필요해서 자동으로', '');
+}
+
+// ---------------------------------------------------------------- Google APIs
+async function api(url, opts = {}) {
+  const t = await need();
+  const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
+  const body = await r.text();
+  if (!r.ok) throw new Error(`${r.status} ${body.slice(0, 300)}`);
+  return body ? JSON.parse(body) : {};
+}
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets/';
+
+async function upload(file, label) {
+  const blob = await (await fetch(file, { cache: 'no-store' })).blob();
+  const meta = { name: `owlfolio spike ${label} ${new Date().toISOString().slice(0, 16)}`, mimeType: GSHEET, appProperties: { owlfolio: 'spike', kind: label } };
+  const b = 'spike' + Math.random().toString(36).slice(2);
+  const body = new Blob([
+    `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+    `--${b}\r\nContent-Type: ${XLSX}\r\n\r\n`, blob, `\r\n--${b}--`]);
+  const t0 = Date.now();
+  const f = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
+    { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body });
+  log(`xlsx 올려 바꾸기 (${label}): ${f.mimeType === GSHEET ? '시트가 됨' : f.mimeType}, ${Date.now() - t0}ms`, f.mimeType === GSHEET);
+  return f.id;
+}
+async function setZone(id) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const locale = (navigator.language || 'en-US').replace('-', '_');
+  try {
+    await api(SHEETS + id + ':batchUpdate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requests: [{ updateSpreadsheetProperties: { properties: { timeZone, locale }, fields: 'timeZone,locale' } }] }) });
+    const p = await api(SHEETS + id + '?fields=properties(timeZone,locale),namedRanges(name)');
+    log(`시간대·지역: ${p.properties.timeZone}, ${p.properties.locale} (원한 것 ${timeZone}, ${locale})`, p.properties.timeZone === timeZone);
+    const names = (p.namedRanges || []).map((n) => n.name);
+    log(`named range ${names.length}개 남음: ${names.join(', ')}`, names.length > 0);
+  } catch (e) { log(`시간대·named range 확인 실패: ${e.message}`, false); }
+}
+async function readNames(id, names) {
+  const q = names.map((n) => 'ranges=' + encodeURIComponent(n)).join('&');
+  const r = await api(`${SHEETS}${id}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`);
+  const out = {};
+  r.valueRanges.forEach((v, i) => { out[names[i]] = v.values?.[0]?.[0]; });
+  return out;
+}
+
+// ---------------------------------------------------------------- actions
+const CONTRACT = ['owl_version', 'owl_live_price_aapl', 'owl_close_30d_ago_aapl', 'owl_return_30d_aapl',
+  'owl_trade_count', 'owl_total_qty', 'owl_market_value_usd', 'owl_today', 'owl_now'];
+
+async function create() {
+  const id = await upload('spike.xlsx', 'main');
+  store.set('sheet', { id, at: Date.now() });
+  await setZone(id);
+  await read('만든 직후');
+  setTimeout(() => read('1분 뒤 (자동)').catch((e) => log(e.message, false)), 60000);
+}
+async function find() {
+  const q = encodeURIComponent("appProperties has { key='owlfolio' and value='spike' } and trashed=false");
+  const r = await api(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,appProperties,createdTime)&orderBy=createdTime desc`);
+  const main = r.files.find((f) => f.appProperties?.kind === 'main');
+  log(`드라이브에서 찾음: ${r.files.length}개${main ? `, 시험 시트 ${main.name}` : ''}`, !!main);
+  if (main) store.set('sheet', { id: main.id, at: Date.parse(main.createdTime) });
+}
+async function read(when) {
+  const s = store.get('sheet');
+  if (!s) { log('시트가 없습니다. 만들거나 찾으세요', false); return; }
+  const t0 = Date.now();
+  const v = await readNames(s.id, CONTRACT);
+  const isNum = (x) => typeof x === 'number' && isFinite(x);
+  log(`읽기 (${when || '누름'}, 만든 지 ${ago(Date.now() - s.at)}, ${Date.now() - t0}ms)`);
+  log(`  현재가 AAPL = ${JSON.stringify(v.owl_live_price_aapl)}`, isNum(v.owl_live_price_aapl));
+  log(`  30일 전 종가 = ${JSON.stringify(v.owl_close_30d_ago_aapl)}`, isNum(v.owl_close_30d_ago_aapl));
+  log(`  30일 수익률 = ${JSON.stringify(v.owl_return_30d_aapl)}`, isNum(v.owl_return_30d_aapl));
+  log(`  거래 수 ${v.owl_trade_count}, 수량 합 ${v.owl_total_qty}, 평가액 ${v.owl_market_value_usd}, 시트의 오늘 ${v.owl_today}, 지금 ${v.owl_now}`);
+  return v;
+}
+async function firstEmpty(id) {
+  const r = await api(`${SHEETS}${id}/values/${encodeURIComponent('Input!A5:A3000')}?majorDimension=COLUMNS`);
+  return 5 + (r.values?.[0]?.length || 0);
+}
+async function writeRow(id, row) {
+  const today = new Date().toLocaleDateString('sv-SE');
+  await api(`${SHEETS}${id}/values/${encodeURIComponent(`Input!A${row}:E${row}`)}?valueInputOption=USER_ENTERED`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values: [[today, 'BUY', 'NASDAQ:AAPL', 1, 200]] }) });
+}
+async function poll(id, name, before, label) {
+  const t0 = Date.now();
+  for (let i = 0; i < 60; i++) {
+    const v = (await readNames(id, [name]))[name];
+    if (v !== before && typeof v === 'number') { log(`${label}: ${before} → ${v}, 쓰고 반영까지 ${Date.now() - t0}ms`, true); return v; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  log(`${label}: 60초 안에 바뀌지 않음`, false);
+}
+async function write() {
+  const s = store.get('sheet');
+  if (!s) { log('시트가 없습니다', false); return; }
+  const before = (await readNames(s.id, ['owl_trade_count'])).owl_trade_count;
+  const row = await firstEmpty(s.id);
+  await writeRow(s.id, row);
+  log(`${row}번째 줄에 한 줄 씀`, true);
+  await poll(s.id, 'owl_trade_count', before, '계산된 거래 수');
+}
+async function perf(kind) {
+  const t0 = Date.now();
+  const id = await upload(`perf-${kind}.xlsx`, `perf-${kind}`);
+  let v;
+  for (let i = 0; i < 120; i++) {
+    v = (await readNames(id, ['owl_perf_total'])).owl_perf_total;
+    if (typeof v === 'number') break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  log(`속도 ${kind}: 올려서 첫 계산 값까지 ${Date.now() - t0}ms (값 ${v})`, typeof v === 'number');
+  const t1 = Date.now();
+  await readNames(id, ['owl_perf_total']);
+  log(`속도 ${kind}: 값 한 번 읽기 ${Date.now() - t1}ms`);
+  const row = await firstEmpty(id);
+  await writeRow(id, row);
+  await poll(id, 'owl_perf_total', v, `속도 ${kind} 한 줄 추가 뒤 다시 계산`);
+}
+
+// ---------------------------------------------------------------- wiring
+const run = (f) => () => f().catch((e) => log(String(e.message || e), false));
+$('cid').value = store.get('cid') || '';
+$('saveCid').onclick = () => { store.set('cid', $('cid').value.trim()); client = null; log('클라이언트 ID 저장'); };
+$('login').onclick = run(() => ask('로그인 누름', 'consent'));
+$('silent').onclick = run(() => ask('조용히 다시 받기 누름', ''));
+$('create').onclick = run(create);
+$('find').onclick = run(find);
+$('read').onclick = run(() => read());
+$('write').onclick = run(write);
+$('perfRow').onclick = run(() => perf('row'));
+$('perfDate').onclick = run(() => perf('date'));
+$('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
+$('clear').onclick = () => { store.set('log', []); render(); };
+render();
+
+window.addEventListener('load', () => {
+  const standalone = matchMedia('(display-mode: standalone)').matches;
+  const t = store.get('token');
+  log(`앱 열림: ${standalone ? '설치된 앱' : '브라우저 탭'}, ${navigator.userAgent.match(/Android [\d.]+|iPhone OS [\d_]+|Mac OS X [\d_]+|Windows NT [\d.]+/)?.[0] || ''}`);
+  if (!t) return;
+  log(`지난 토큰: 받은 지 ${ago(Date.now() - t.at)}, ${t.exp > Date.now() ? '아직 유효' : '끝남'}`);
+  if (t.exp <= Date.now()) {
+    // Test 5: try to renew without a tap. A blocked popup is itself the answer.
+    setTimeout(() => ask('열자마자 자동 (누름 없음)', '').catch(() => {}), 1500);
+  }
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

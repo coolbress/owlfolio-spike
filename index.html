@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0B0C">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>owlfolio 시험</title>
+<style>
+  body { margin:0; background:#0B0B0C; color:#eee; font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:16px; }
+  h1 { color:#FFA028; font-size:20px; margin:4px 0 12px; }
+  h2 { font-size:14px; color:#FFA028; margin:18px 0 6px; }
+  button { display:block; width:100%; margin:6px 0; padding:12px; font-size:15px; border:0; border-radius:8px; background:#FFA028; color:#000; font-weight:700; }
+  button.sub { background:#16161A; color:#eee; border:1px solid #333; font-weight:400; }
+  input { width:100%; box-sizing:border-box; padding:10px; font-size:14px; background:#16161A; color:#eee; border:1px solid #333; border-radius:8px; }
+  #log { white-space:pre-wrap; font:12px/1.45 ui-monospace, monospace; background:#16161A; padding:10px; border-radius:8px; min-height:80px; }
+  .ok { color:#22C55E; } .bad { color:#EF4444; } .muted { color:#999; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>owlfolio 시험</h1>
+  <p class="muted">버리는 시험 페이지입니다. 예시 값만 씁니다. 결과는 맨 아래 기록에 쌓이고, 앱을 닫아도 남습니다.</p>
+
+  <h2>0. 클라이언트 ID</h2>
+  <input id="cid" placeholder="xxxx.apps.googleusercontent.com">
+  <button class="sub" id="saveCid">저장</button>
+
+  <h2>1. 로그인</h2>
+  <button id="login">구글로 로그인</button>
+  <button class="sub" id="silent">조용히 다시 받기 (누름)</button>
+
+  <h2>2~4. 시트 만들기, 읽기, 쓰기</h2>
+  <button id="create">시험 시트 만들기</button>
+  <button class="sub" id="find">드라이브에서 시험 시트 찾기</button>
+  <button class="sub" id="read">값 읽기 (시세 포함)</button>
+  <button class="sub" id="write">거래 한 줄 쓰고 다시 읽기</button>
+
+  <h2>6. 속도 (2,000줄)</h2>
+  <button class="sub" id="perfRow">줄 순서 수식으로 재기</button>
+  <button class="sub" id="perfDate">날짜 순서 수식으로 재기</button>
+
+  <h2>기록</h2>
+  <button class="sub" id="copy">기록 복사</button>
+  <button class="sub" id="clear">기록 지우기</button>
+  <div id="log"></div>
+</main>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="app.js"></script>
+</body>
+</html>
