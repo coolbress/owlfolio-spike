@@ -11,7 +11,7 @@ const store = {
 
 // ---------------------------------------------------------------- log
 function log(msg, ok) {
-  const t = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const t = new Date().toLocaleString('sv-SE');
   const mark = ok === true ? '✓ ' : ok === false ? '✗ ' : '  ';
   const lines = store.get('log', []);
   lines.push(`${t} ${mark}${msg}`);
@@ -66,10 +66,17 @@ async function need() {
 // ---------------------------------------------------------------- Google APIs
 async function api(url, opts = {}) {
   const t = await need();
-  const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
-  const body = await r.text();
-  if (!r.ok) throw new Error(`${r.status} ${body.slice(0, 300)}`);
-  return body ? JSON.parse(body) : {};
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
+    const body = await r.text();
+    if (r.status === 429 && attempt < 3) {
+      log('429: 분당 읽기 한도에 걸림, 30초 쉬고 다시', false);
+      await new Promise((res) => setTimeout(res, 30000));
+      continue;
+    }
+    if (!r.ok) throw new Error(`${r.status} ${body.slice(0, 160)}`);
+    return body ? JSON.parse(body) : {};
+  }
 }
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets/';
 
@@ -151,10 +158,11 @@ async function poll(id, name, before, label) {
   const t0 = Date.now();
   for (let i = 0; i < 60; i++) {
     const v = (await readNames(id, [name]))[name];
-    if (v !== before && typeof v === 'number') { log(`${label}: ${before} → ${v}, 쓰고 반영까지 ${Date.now() - t0}ms`, true); return v; }
-    await new Promise((r) => setTimeout(r, 1000));
+    if (v !== before && typeof v === 'number') { log(`${label}: ${before} → ${v}, 쓰고 반영까지 ${Date.now() - t0}ms (3초마다 확인)`, true); return v; }
+    if (typeof v === 'string' && v.startsWith('#')) { log(`${label}: 수식 오류 ${v.slice(0, 120)}`, false); return; }
+    await new Promise((r) => setTimeout(r, 3000));
   }
-  log(`${label}: 60초 안에 바뀌지 않음`, false);
+  log(`${label}: 3분 안에 바뀌지 않음`, false);
 }
 async function write() {
   const s = store.get('sheet');
@@ -169,10 +177,10 @@ async function perf(kind) {
   const t0 = Date.now();
   const id = await upload(`perf-${kind}.xlsx`, `perf-${kind}`);
   let v;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 60; i++) {
     v = (await readNames(id, ['owl_perf_total'])).owl_perf_total;
-    if (typeof v === 'number') break;
-    await new Promise((r) => setTimeout(r, 1000));
+    if (typeof v === 'number' || (typeof v === 'string' && v.startsWith('#'))) break;
+    await new Promise((r) => setTimeout(r, 3000));
   }
   log(`속도 ${kind}: 올려서 첫 계산 값까지 ${Date.now() - t0}ms (값 ${v})`, typeof v === 'number');
   const t1 = Date.now();
@@ -184,7 +192,16 @@ async function perf(kind) {
 }
 
 // ---------------------------------------------------------------- wiring
-const run = (f) => () => f().catch((e) => log(String(e.message || e), false));
+let busy = false;
+const run = (f) => async () => {
+  if (busy) { log('앞의 일이 아직 진행 중입니다. 기록에 끝 줄이 나온 뒤 누르세요'); return; }
+  busy = true;
+  document.querySelectorAll('button').forEach((b) => { if (!['copy', 'clear'].includes(b.id)) b.disabled = true; });
+  try { await f(); } catch (e) { log(String(e.message || e), false); }
+  busy = false;
+  document.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+  log('— 끝 —');
+};
 $('cid').value = store.get('cid') || '';
 $('saveCid').onclick = () => { store.set('cid', $('cid').value.trim()); client = null; log('클라이언트 ID 저장'); };
 $('login').onclick = run(() => ask('로그인 누름', 'consent'));

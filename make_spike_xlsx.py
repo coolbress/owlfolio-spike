@@ -21,8 +21,9 @@ def name(wb: Workbook, key: str, ref: str) -> None:
     wb.defined_names[key] = DefinedName(key, attr_text=ref)
 
 
-def down(col: str, first: int = 5) -> str:
-    return f"${col}${first}:INDEX(${col}:${col},ROWS(${col}:${col}))"
+def down(col: str, first: int = 5, sheet: str = "") -> str:
+    # The sheet name goes on both halves; without it INDEX points at the formula's own sheet.
+    return f"{sheet}${col}${first}:INDEX({sheet}${col}:${col},ROWS({sheet}${col}:${col}))"
 
 
 # ---------------------------------------------------------------- spike.xlsx
@@ -40,11 +41,11 @@ calc["A2"], calc["B2"] = "live_price_aapl", '=GOOGLEFINANCE("NASDAQ:AAPL","price
 calc["A3"], calc["B3"] = "close_30d_ago_aapl", (
     '=IFERROR(INDEX(GOOGLEFINANCE("NASDAQ:AAPL","close",TODAY()-40,TODAY()-30),2,2),"no value")')
 calc["A4"], calc["B4"] = "return_30d_aapl", "=IFERROR(B2/B3-1,\"no value\")"
-calc["A5"], calc["B5"] = "trade_count", f'=COUNTA(Input!{down("A")})'
-calc["A6"], calc["B6"] = "total_qty", f"=SUM(Input!{down('D')})"
+calc["A5"], calc["B5"] = "trade_count", f'=COUNTA({down("A", sheet="Input!")})'
+calc["A6"], calc["B6"] = "total_qty", f"=SUM({down("D", sheet="Input!")})"
 calc["A7"], calc["B7"] = "market_value_usd", (
-    f'=SUM(ARRAYFORMULA(IFERROR(Input!{down("D")}*'
-    f'IF(Input!{down("C")}="NASDAQ:AAPL",B2,0),0)))')
+    f'=SUM(ARRAYFORMULA(IFERROR({down("D", sheet="Input!")}*'
+    f'IF({down("C", sheet="Input!")}="NASDAQ:AAPL",B2,0),0)))')
 calc["A8"], calc["B8"] = "today", "=TODAY()"
 calc["A9"], calc["B9"] = "now", "=NOW()"
 for k in range(1, 10):
@@ -74,7 +75,7 @@ def perf(order: str) -> None:
         inp.cell(5 + i, 4, rnd.randint(1, 5))
         inp.cell(5 + i, 5, round(rnd.uniform(10, 500), 2))
     t = wb.create_sheet("Calc")
-    A, B, C, D, E = (f"Input!{down(x)}" for x in "ABCDE")
+    A, B, C, D, E = (down(x, sheet="Input!") for x in "ABCDE")
     act = f'({A}<>"")'
     t["A5"] = f"=ARRAYFORMULA(IF({act},ROW({A}),))"
     t["B5"] = (f"=ARRAYFORMULA(IF({act},{A}*100000+ROW({A}),))" if order == "date"
@@ -87,6 +88,9 @@ def perf(order: str) -> None:
     for col, what in zip("FGHIJK", "CDECDE", strict=True):
         t[f"{col}5"] = (
             f'=MAP({C},{key},LAMBDA(k,s,IF(k="",0,SUMIFS({down(what)},{C},k,{key},"<="&s))))')
+    # Both sheets get the same height, so whole-column ranges on each line up in SUMIFS.
+    inp.cell(2100, 13, "end")
+    t.cell(2100, 13, "end")
     t["M1"] = "total"
     t["M2"] = f"=SUM({down('F')})+SUM({down('G')})+COUNTA({A})"
     name(wb, "owl_perf_total", "Calc!$M$2")
