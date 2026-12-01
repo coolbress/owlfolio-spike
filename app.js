@@ -60,7 +60,9 @@ function ask(how, prompt) {
   });
 }
 async function need() {
-  return token() || ask('필요해서 자동으로', '');
+  if (token()) return token();
+  if (store.get('modeB')) throw new Error('토큰이 끝났습니다. "B: 로그인" 이나 "B: 조용히 다시 받기" 를 누르세요');
+  return ask('필요해서 자동으로', '');
 }
 
 // ---------------------------------------------------------------- Google APIs
@@ -216,6 +218,9 @@ $('cid').value = store.get('cid') || '';
 $('saveCid').onclick = () => { store.set('cid', $('cid').value.trim()); client = null; log('클라이언트 ID 저장'); };
 $('login').onclick = run(() => ask('로그인 누름', 'consent'));
 $('silent').onclick = run(() => ask('조용히 다시 받기 누름', ''));
+$('modeB').onclick = () => { store.set('modeB', !store.get('modeB')); log(`B 방식 ${store.get('modeB') ? '켬' : '끔'}`); $('modeB').textContent = store.get('modeB') ? 'B 방식 끄기 (지금 켜짐)' : 'B 방식 켜기 (지금 꺼짐)'; };
+$('loginB').onclick = () => redirectLogin('B 로그인 누름', '');
+$('silentB').onclick = () => redirectLogin('B 조용히 누름', 'none');
 $('create').onclick = run(create);
 $('find').onclick = run(find);
 $('read').onclick = run(() => read());
@@ -227,14 +232,51 @@ $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).joi
 $('clear').onclick = () => { store.set('log', []); render(); };
 render();
 
+// ---------------------------------------------------------------- method B: whole-page redirect, no popup
+// The popup (method A) left a window behind in the installed app. Method B leaves the page for Google and
+// comes back with the token in the address's fragment. prompt=none asks Google to answer without any screen.
+const REDIRECT = location.origin + location.pathname;
+function redirectLogin(how, prompt) {
+  const cid = store.get('cid');
+  if (!cid) { log('클라이언트 ID 를 먼저 저장하세요', false); return; }
+  const state = Math.random().toString(36).slice(2);
+  store.set('redir', { state, how, prompt: prompt || '(없음)', t0: Date.now() });
+  log(`B: 구글로 페이지 이동 (${how}, prompt=${prompt || '없음'})`);
+  const q = new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT, response_type: 'token', scope: SCOPE, state });
+  if (prompt) q.set('prompt', prompt);
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
+}
+// Returns true when this page load is the way back from Google.
+function takeRedirectAnswer() {
+  if (!/access_token=|error=/.test(location.hash)) return false;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', REDIRECT);          // the token must not stay in the address
+  const r = store.get('redir') || {};
+  const took = r.t0 ? `${Date.now() - r.t0}ms` : '?';
+  if (h.get('state') !== r.state) { log('B: 돌아왔지만 state 가 달라 버림', false); return true; }
+  if (h.get('error')) { log(`B: 실패 (${r.how}, prompt=${r.prompt}): ${h.get('error')}, ${took}`, false); store.set('redirFailed', Date.now()); return true; }
+  const exp = Number(h.get('expires_in') || 0);
+  store.set('token', { value: h.get('access_token'), exp: Date.now() + exp * 1000, at: Date.now() });
+  log(`B: 토큰 받음 (${r.how}, prompt=${r.prompt}), ${Math.round(exp / 60)}분 유효, 떠났다 돌아오는 데 ${took}`, true);
+  return true;
+}
+
 window.addEventListener('load', () => {
   const standalone = matchMedia('(display-mode: standalone)').matches;
+  const back = takeRedirectAnswer();
   const t = store.get('token');
-  log(`앱 열림: ${standalone ? '설치된 앱' : '브라우저 탭'}, ${navigator.userAgent.match(/Android [\d.]+|iPhone OS [\d_]+|Mac OS X [\d_]+|Windows NT [\d.]+/)?.[0] || ''}`);
+  const modeB = !!store.get('modeB');
+  log(`앱 열림: ${standalone ? '설치된 앱' : '브라우저 탭'}, ${navigator.userAgent.match(/Android [\d.]+|iPhone OS [\d_]+|Mac OS X [\d_]+|Windows NT [\d.]+/)?.[0] || ''}, 방식 ${modeB ? 'B(페이지 이동)' : 'A(창)'}${back ? ', 구글에서 돌아옴' : ''}`);
+  $('modeB').textContent = modeB ? 'B 방식 끄기 (지금 켜짐)' : 'B 방식 켜기 (지금 꺼짐)';
   if (!t) return;
   log(`지난 토큰: 받은 지 ${ago(Date.now() - t.at)}, ${t.exp > Date.now() ? '아직 유효' : '끝남'}`);
-  if (t.exp <= Date.now()) {
-    // Test 5: try to renew without a tap. A blocked popup is itself the answer.
+  if (t.exp > Date.now() || back) return;
+  if (modeB) {
+    // Test 5 with method B: leave for Google and come back without any screen. One try only, never a loop.
+    if (Date.now() - (store.get('redirFailed') || 0) > 60000) setTimeout(() => redirectLogin('열자마자 자동 (누름 없음)', 'none'), 800);
+    else log('B: 방금 자동 시도가 실패해서 다시 하지 않음. 아래 "B: 로그인" 을 누르세요');
+  } else {
+    // Test 5 with method A: try to renew without a tap. A blocked popup is itself the answer.
     setTimeout(() => ask('열자마자 자동 (누름 없음)', '').catch(() => {}), 1500);
   }
 });
