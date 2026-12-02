@@ -193,18 +193,22 @@ async function checkSample(file = 'owlfolio-sample.xlsx', label = 'template-samp
   const id = await upload(file, label);
   await setZone(id);
   const rng = (r) => `${SHEETS}${id}/values/${encodeURIComponent(r)}?valueRenderOption=UNFORMATTED_VALUE`;
+  const titles = ((await api(`${SHEETS}${id}?fields=sheets.properties.title`)).sheets || []).map((x) => x.properties.title);
+  const en = titles.includes('Check');
+  const [CHK, DASH, LISTS] = en ? ['Check', 'Dashboard', 'Rates and lists'] : ['검증', '대시보드', '환율과 목록'];
+  log(`  시트 이름: ${en ? '영어' : '한국어'} (${titles.slice(0, 4).join(', ')} …)`);
   let verdict;
   for (let i = 0; i < 40; i++) {
-    verdict = (await api(rng("'검증'!A2"))).values?.[0]?.[0];
+    verdict = (await api(rng(`'${CHK}'!A2`))).values?.[0]?.[0];
     if (typeof verdict === 'string' && /일치|다른 항목/.test(verdict)) break;
     await new Promise((r) => setTimeout(r, 3000));
   }
   log(`검증 시트 판정: ${JSON.stringify(verdict)} (올린 뒤 ${Date.now() - t0}ms)`, typeof verdict === 'string' && verdict.startsWith('모두 일치'));
-  const rows = (await api(rng("'검증'!A5:D30"))).values || [];
+  const rows = (await api(rng(`'${CHK}'!A5:D30`))).values || [];
   const bad = rows.filter((r) => r[3] !== '일치');
   log(`  항목 ${rows.length}개 중 일치 ${rows.length - bad.length}개`, bad.length === 0 && rows.length === 26);
   bad.forEach((r) => log(`  다름: ${r[0]} | 따로 계산 ${r[1]} | 시트 ${r[2]} | ${r[3]}`, false));
-  const more = await api(`${SHEETS}${id}/values:batchGet?ranges=${encodeURIComponent("'대시보드'!B2")}&ranges=${encodeURIComponent("'환율과 목록'!B14:B25")}&valueRenderOption=UNFORMATTED_VALUE`);
+  const more = await api(`${SHEETS}${id}/values:batchGet?ranges=${encodeURIComponent(`'${DASH}'!B2`)}&ranges=${encodeURIComponent(`'${LISTS}'!B14:B25`)}&valueRenderOption=UNFORMATTED_VALUE`);
   log(`  대시보드 알림 칸: ${JSON.stringify(more.valueRanges[0].values?.[0]?.[0] ?? '')}`);
   log(`  핵심 값 B14~B25: ${JSON.stringify((more.valueRanges[1].values || []).map((r) => r[0]))}`);
 }
