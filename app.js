@@ -262,6 +262,80 @@ async function perf(kind) {
   await poll(id, 'owl_perf_total', v, `속도 ${kind} 한 줄 추가 뒤 다시 계산`);
 }
 
+// Test 7, computed history: the sheet works out total assets for every past day (or week) from the trades and
+// GOOGLEFINANCE history. make_history_xlsx.py lists the fixed addresses: Probe!B2:B9 is the summary polled here
+// (days, numeric days, error days, first total, last total, then the same with an invalid ticker included), and
+// every Probe row from 2 down is label, value, kind (num, date, info), note.
+const isNum = (x) => typeof x === 'number' && isFinite(x);
+const isErr = (x) => typeof x === 'string' && x.startsWith('#');
+const isLoading = (x) => typeof x === 'string' && /loading|로드 중|불러오는 중/i.test(x);
+async function ranges(id, list, render) {
+  const q = list.map((r) => 'ranges=' + encodeURIComponent(r)).join('&');
+  return (await api(`${SHEETS}${id}/values:batchGet?${q}&valueRenderOption=${render}`)).valueRanges.map((v) => v.values || []);
+}
+async function readHistory(id) {
+  const R = ['Probe!A2:D', 'History!W5:X', 'Prices!A2:B4', 'Prices!AE2:AF4'];
+  const t1 = Date.now();
+  const u = await ranges(id, R, 'UNFORMATTED_VALUE');
+  log(`  값 읽기 한 번 (점검 칸 ${u[0].length}줄 + 총자산 ${u[1].length}줄) ${Date.now() - t1}ms`);
+  const f = await ranges(id, R, 'FORMATTED_VALUE');
+  // The same question asked without the sheet's own counting: what does the API hand over for each day's total?
+  const tell = (k, name, hope) => {
+    const a = u[1].map((r) => r[k]);
+    const nums = a.filter(isNum).length;
+    const errs = a.filter(isErr).length;
+    const at = a.findIndex(isErr);
+    log(`  API 로 직접 읽은 ${name}: ${a.length}줄 중 숫자 ${nums}, 오류 ${errs}, 그 밖 ${a.length - nums - errs}${at >= 0 ? ` (첫 오류 ${5 + at}번째 줄: ${JSON.stringify(f[1][at]?.[k] ?? a[at])})` : ''}${nums ? `, 첫 값 ${a.find(isNum)}, 끝 값 ${a.filter(isNum).pop()}` : ''}`,
+      hope ? a.length > 0 && nums === a.length : undefined);
+  };
+  tell(0, '총자산 (History!W)', true);
+  tell(1, '없는 종목 넣은 총자산 (History!X)', false);
+  log(`  과거 시세 원본 칸 AAPL (Prices!A2:B4): ${JSON.stringify(u[2])} / 보이는 값 ${JSON.stringify(f[2])}`, isNum(u[2][1]?.[1]));
+  log(`  과거 환율 원본 칸 USDKRW (Prices!AE2:AF4): ${JSON.stringify(u[3])} / 보이는 값 ${JSON.stringify(f[3])}`, isNum(u[3][1]?.[1]));
+  u[0].forEach((r, i) => {
+    const [label, v, kind, note] = r;
+    if (!label) return;
+    const ok = kind === 'num' ? isNum(v) : kind === 'date' ? typeof v === 'string' && /^(199|20\d)\d-\d\d-\d\d/.test(v) : undefined;
+    const shown = ok === false || isErr(v) ? ` (보이는 값 ${JSON.stringify(f[0][i]?.[1] ?? '')})` : '';
+    log(`  B${i + 2} ${label} = ${JSON.stringify(v ?? '')}${shown}${note ? ` · ${note}` : ''}`, ok);
+  });
+  const waiting = f.flat(2).filter(isLoading).length + u.flat(2).filter(isLoading).length;
+  if (waiting) log(`  아직 불러오는 중인 칸 ${waiting}개. 잠시 뒤 "어제 만든 추이 시트 다시 읽기" 를 누르세요`, false);
+}
+// Not named history: that would replace window.history, which the redirect login uses.
+async function assetHistory(kind) {
+  const t0 = Date.now();
+  log(`자산 추이 (${kind === 'daily' ? '하루' : '주'} 단위): history-${kind}.xlsx`);
+  const id = await upload(`history-${kind}.xlsx`, `history-${kind}`);
+  store.set('history', { id, at: Date.now(), kind });
+  await setZone(id);
+  // Done when the summary stops changing: at once if every day is a number, after about 20 seconds unchanged otherwise.
+  let prev = null, same = 0, since = 0, s = [], done = false;
+  for (let i = 0; i < 45 && !done; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 4000));
+    s = (await ranges(id, ['Probe!B2:B9'], 'UNFORMATTED_VALUE'))[0].map((r) => r[0]);
+    const key = JSON.stringify(s);
+    same = key === prev ? same + 1 : 0;
+    if (key !== prev) {
+      since = Date.now() - t0;
+      log(`  ${Math.round(since / 1000)}초: 날 ${s[0]}, 숫자 ${s[1]}, 오류 ${s[2]}, 없는 종목 넣으면 숫자 ${s[5]} 오류 ${s[6]}`);
+    }
+    prev = key;
+    const full = isNum(s[0]) && s[0] > 0 && s[1] === s[0] && isNum(s[4]);
+    done = !s.some(isLoading) && s.length > 0 && same >= (full ? 1 : 5);
+  }
+  const all = isNum(s[0]) && s[0] > 0 && s[1] === s[0];
+  log(`추이 ${kind}: ${done ? `올려서 값이 멈출 때까지 ${since}ms` : '3분 안에 값이 멈추지 않음'} (${s[0]}일 중 숫자 ${s[1]}일, 오류 ${s[2]}일, 첫날 ${s[3]}, 마지막 날 ${s[4]})`, done && all);
+  await readHistory(id);
+}
+// No upload: does a sheet made earlier still hand its computed values to the API, hours or days later?
+async function historyAgain() {
+  const s = store.get('history');
+  if (!s) { log('추이 시트가 없습니다. 먼저 "하루 단위로 재기" 나 "주 단위로 재기" 를 누르세요', false); return; }
+  log(`추이 다시 읽기 (history-${s.kind}, 만든 지 ${ago(Date.now() - s.at)})`);
+  await readHistory(s.id);
+}
+
 // ---------------------------------------------------------------- wiring
 let busy = false;
 const run = (f) => async () => {
@@ -291,6 +365,9 @@ $('sortP').onclick = run(() => sortTest('P', 'with-formulas'));
 $('checkShuffled').onclick = run(() => checkSample('owlfolio-sample-shuffled.xlsx', 'template-shuffled'));
 $('perfRow').onclick = run(() => perf('row'));
 $('perfDate').onclick = run(() => perf('date'));
+$('histDaily').onclick = run(() => assetHistory('daily'));
+$('histWeekly').onclick = run(() => assetHistory('weekly'));
+$('histAgain').onclick = run(historyAgain);
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
 $('clear').onclick = () => { store.set('log', []); render(); };
 render();

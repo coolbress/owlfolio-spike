@@ -1,5 +1,5 @@
 // Minimal service worker so the page installs as an app. Network first, cache as fallback.
-const CACHE = 'owlfolio-spike-v8';
+const CACHE = 'owlfolio-spike-v9';
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png'])));
   self.skipWaiting();
