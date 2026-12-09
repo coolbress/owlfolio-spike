@@ -892,6 +892,609 @@ async function ctTwo() {
   });
 }
 
+// ---------------------------------------------------------------- 11. #157 laptop experiments (5, 6, 14, 7, 8, 10)
+// Every button uploads its own fresh copy of owlfolio-sample.xlsx (Korean, KRW base), except 14-C, which reads the
+// copy 14-B made. The workbook facts below come from the product repository's builder (coolbress/owlfolio):
+// labels.SHEET_NAMES ('입력' input, '검증' check, '앱 계약' contract), layout.TRADE_FIRST_ROW 5 and TRADE_ROWS 1000
+// (rows 5 to 1004), layout.In (A day, B order hidden, C account, D ID hidden, E type, F code, G currency, H quantity,
+// I amount, J fee, K to account, L memo), layout.Check (Q message = owl_trade_checks, S code = owl_trade_check_levels),
+// check.py ('검증'!A2 verdict, items from row 5: A label, B expected, C the sheet's value).
+// Each experiment ends with "EXP <n> RESULT:" lines, then "EXP <n> DONE", or "EXP <n> FAILED:" on the first error.
+const X = { input: '입력', check: '검증', file: 'owlfolio-sample.xlsx' };
+const qs = (t) => `'${String(t).replace(/'/g, "''")}'`;
+const IN = (a) => `${qs(X.input)}!${a}`;
+const CHK_A2 = `${qs(X.check)}!A2`, CHK_ITEMS = `${qs(X.check)}!A5:C40`;
+const INPUT_NAMES = ['owl_trades', 'owl_trade_checks', 'owl_trade_check_levels'];
+const sheetUrl = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
+const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const usedIds = new Set();
+// #70's form: t and 8 Crockford base32 characters, never repeated within this page's run.
+const crockId = () => { for (;;) { const v = 't' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => CROCK[b % 32]).join(''); if (!usedIds.has(v)) { usedIds.add(v); return v; } } };
+const serial = (y, m, d) => Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
+const todaySerial = () => { const d = new Date(); return serial(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+const fmt = (v) => (v === undefined || v === null || v === '' ? '(빈 칸)' : typeof v === 'number' ? String(Math.round(v * 1e6) / 1e6) : JSON.stringify(v).slice(0, 80));
+const blank12 = () => Array(12).fill('');
+const row12 = (r) => pad([r || []], 1, 12)[0];
+const isBlankRow = (r) => !(r || []).slice(0, 12).some((x) => x !== '' && x !== null && x !== undefined);
+const same = (a, b) => a === b || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)));
+const sameRow = (a, b) => a.every((x, j) => same(x, b[j] ?? ''));
+const bytesOf = (s) => new TextEncoder().encode(s).length;
+const tokenLeft = () => { const t = store.get('token'); return t ? Math.floor((t.exp - Date.now()) / 60000) : 0; };
+const say = (n, text) => log(`EXP ${n} RESULT: ${text}`);
+const AMT = 1234567;   // a deposit no sample row has, so its effect on the net deposits is unmistakable
+
+const experiment = (n, minutes, f) => async () => {
+  log(`EXP ${n} START`);
+  try {
+    const left = tokenLeft();
+    if (left < minutes + 5) throw new Error(`토큰이 ${left}분 남음 (이 실험은 ${minutes}분쯤). 먼저 "조용히 다시 받기" 나 "구글로 로그인" 을 누른 뒤 다시 누르세요`);
+    await f();
+    log(`EXP ${n} DONE`, true);
+  } catch (e) {
+    const status = e.status ?? String(e.message || '').match(/^\d{3}/)?.[0] ?? '-';
+    log(`EXP ${n} FAILED: ${status} ${why(e).slice(0, 400)}`, false);
+  }
+};
+
+// The raw answer, for its size in bytes and its time.
+async function apiRaw(url, opts = {}) {
+  const t = await need();
+  for (let attempt = 0; ; attempt++) {
+    const t0 = performance.now();
+    const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
+    const text = await r.text();
+    const ms = Math.round(performance.now() - t0);
+    if (r.status === 429 && attempt < 3) { log('429: 분당 한도에 걸림, 30초 쉬고 다시', false); await sleep(30000); continue; }
+    if (!r.ok) { const err = new Error(`${r.status} ${text.slice(0, 160)}`); err.body = text; err.status = r.status; throw err; }
+    return { text, ms, bytes: bytesOf(text), len: r.headers.get('content-length'), enc: r.headers.get('content-encoding'), url: r.url };
+  }
+}
+// What the browser says went over the wire. Cross-origin sizes are 0 unless the answer carries Timing-Allow-Origin.
+async function wire(res) {
+  await sleep(300);
+  const e = performance.getEntriesByName(res.url).pop();
+  const head = `머리글 Content-Length ${res.len ?? '안 보임'}, Content-Encoding ${res.enc ?? '안 보임'}`;
+  if (!e) return `${head}; 브라우저 성능 기록에 이 요청이 없음`;
+  if (!e.decodedBodySize) return `${head}; 브라우저가 전송 크기를 숨김 (transferSize ${e.transferSize}, encodedBodySize ${e.encodedBodySize}, decodedBodySize ${e.decodedBodySize}; 응답에 Timing-Allow-Origin 이 없으면 0)`;
+  return `${head}; 전송 ${e.transferSize}B, 받은 본문 ${e.encodedBodySize}B, 푼 본문 ${e.decodedBodySize}B → ${e.encodedBodySize < e.decodedBodySize ? '압축됨' : '압축 안 됨'}`;
+}
+async function batchVals(id, list, render = 'UNFORMATTED_VALUE') {
+  const q = list.map((r) => 'ranges=' + enc(r)).join('&');
+  const r = await api(`${SHEETS}${id}/values:batchGet?${q}&valueRenderOption=${render}&dateTimeRenderOption=SERIAL_NUMBER`);
+  const out = {};
+  (r.valueRanges || []).forEach((v, i) => { out[list[i]] = v.values || []; });
+  return out;
+}
+async function meta(id) {
+  const r = await api(SHEETS + id + '?fields=' + enc('properties(locale,timeZone),namedRanges(name,range),sheets(properties(sheetId,title,hidden,gridProperties(rowCount,columnCount)))'));
+  const titles = {}, byTitle = {}, names = {};
+  (r.sheets || []).forEach((s) => { titles[s.properties.sheetId ?? 0] = s.properties.title; byTitle[s.properties.title] = s.properties; });
+  (r.namedRanges || []).forEach((n) => { names[n.name] = n.range || {}; });
+  const input = byTitle[X.input];
+  if (!input) throw new Error(`'${X.input}' 시트가 없습니다: ${Object.keys(byTitle).join(', ')}`);
+  return { titles, byTitle, names, props: r.properties || {}, inputId: input.sheetId ?? 0, inputRows: input.gridProperties?.rowCount,
+    order: (r.sheets || []).map((s) => s.properties.title) };
+}
+const nameA1 = (m, n) => (m.names[n] ? a1(m.names[n], m.titles) : '(없음)');
+const colIndex = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+// A cell key "range|r|c" as an address: a named range's own cells, or a range written in A1.
+function where(k, m) {
+  const [rg, r, c] = k.split('|');
+  const g = m?.names?.[rg];
+  if (g) return `${rg} ${m.titles[g.sheetId ?? 0]}!${colName((g.startColumnIndex ?? 0) + Number(c))}${(g.startRowIndex ?? 0) + Number(r) + 1}`;
+  const bang = rg.lastIndexOf('!');
+  const title = (bang < 0 ? rg : rg.slice(0, bang)).replace(/^'|'$/g, '').replace(/''/g, "'");
+  const mm = /^([A-Z]+)(\d+)/.exec(bang < 0 ? 'A1' : rg.slice(bang + 1)) || ['', 'A', '1'];
+  return `${title}!${colName(colIndex(mm[1]) + Number(c))}${Number(mm[2]) + Number(r)}`;
+}
+function cellsOf(s) {
+  const m = new Map();
+  for (const [k, rows] of Object.entries(s)) rows.forEach((row, r) => row.forEach((v, c) => { if (v !== '' && v !== null && v !== undefined) m.set(`${k}|${r}|${c}`, v); }));
+  return m;
+}
+function diffMaps(a, b, skip = new Set()) {
+  const out = [];
+  for (const k of new Set([...a.keys(), ...b.keys()])) {
+    if (skip.has(k)) continue;
+    const x = a.has(k) ? a.get(k) : '', y = b.has(k) ? b.get(k) : '';
+    if (!same(x, y)) out.push({ k, a: x, b: y });
+  }
+  return out;
+}
+const perRange = (d) => { const c = {}; d.forEach((x) => { const k = x.k.split('|')[0]; c[k] = (c[k] || 0) + 1; }); return Object.entries(c).map(([k, n]) => `${k} ${n}`).join(', ') || '없음'; };
+async function waitFor(fn, pred, maxMs, every = 3000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (pred(v)) return { v, ms: Date.now() - t0, ok: true };
+    if (Date.now() - t0 > maxMs) return { v, ms: Date.now() - t0, ok: false };
+    await sleep(every);
+  }
+}
+// Read until two reads in a row agree (cells in skip left out): the sheet has finished recalculating.
+async function settle(read, skip, maxMs = 90000) {
+  const t0 = Date.now();
+  let prev = cellsOf(await read());
+  for (;;) {
+    await sleep(4000);
+    const s = await read(), cells = cellsOf(s);
+    if (diffMaps(prev, cells, skip).length === 0) return { s, cells, ms: Date.now() - t0, settled: true };
+    if (Date.now() - t0 > maxMs) { log(`  ${Math.round(maxMs / 1000)}초 안에 값이 멈추지 않음: 마지막 읽기를 씀`, false); return { s, cells, ms: Date.now() - t0, settled: false }; }
+    prev = cells;
+  }
+}
+async function fresh(n, label) {
+  const id = await upload(X.file, `exp${n}-${label}`);
+  log(`EXP ${n} 새 시트 (${label}): ${sheetUrl(id)}`);
+  const m = await meta(id);
+  log(`  지역 ${m.props.locale}, 시간대 ${m.props.timeZone}; 시트 ${m.order.length}개; '${X.input}' ${m.inputRows}줄 × ${m.byTitle[X.input].gridProperties?.columnCount}열; 이름 있는 범위 ${Object.keys(m.names).length}개, owl_trades = ${nameA1(m, 'owl_trades')}`);
+  const t0 = Date.now();
+  const w = await waitFor(async () => (await vget(id, CHK_A2))[0]?.[0], (v) => typeof v === 'string' && /일치|다른 항목/.test(v), 120000);
+  log(`  검증 시트 A2: ${JSON.stringify(w.v)} (올린 뒤 ${Date.now() - t0}ms)`, typeof w.v === 'string' && w.v.startsWith('모두 일치'));
+  return { id, ...m };
+}
+const money = async (id) => { const r = await batchVals(id, ['owl_net_deposits', `${qs(X.check)}!C5`]); return { net: r.owl_net_deposits[0]?.[0], check: r[`${qs(X.check)}!C5`][0]?.[0] }; };
+async function rowsById(id, m) {
+  const first = (m.names.owl_trades?.startRowIndex ?? 0) + 1;
+  const rows = await vget(id, 'owl_trades');
+  const at = {};
+  rows.forEach((r, i) => { if (r[3] !== undefined && r[3] !== '') (at[String(r[3])] ||= []).push(first + i); });
+  return { at, rows, first };
+}
+const deposit = (memo, amount = AMT) => [todaySerial(), '', '일반계좌', crockId(), '입금', '', 'KRW', '', amount, '', '', memo];
+// Writes one deposit on `row` and waits for the net deposits to move by exactly its amount.
+async function countedOn(id, row, label, maxMs = 120000) {
+  const now = row12((await vget(id, IN(`A${row}:L${row}`)))[0]);
+  if (!isBlankRow(now)) throw new Error(`${row}행이 비어 있지 않아 쓰지 않음: ${JSON.stringify(now)}`);
+  const before = await money(id);
+  const r = deposit(label);
+  await vput(id, IN(`A${row}:L${row}`), [r]);
+  const w = await waitFor(() => money(id), (v) => isNum(v.net) && isNum(before.net) && same(v.net, before.net + AMT), maxMs);
+  const qs1 = (await vget(id, IN(`Q${row}:S${row}`)))[0] || [];
+  log(`  ${row}행에 입금 ${AMT.toLocaleString()} 씀 (ID ${r[3]}): 순입금(owl_net_deposits) ${fmt(before.net)} → ${fmt(w.v.net)}, 검증!C5 ${fmt(before.check)} → ${fmt(w.v.check)}; ${w.ok ? `${w.ms}ms 안에 꼭 그만큼 늘어남` : `${Math.round(maxMs / 1000)}초 동안 ${AMT.toLocaleString()} 만큼 늘지 않음`}; 그 줄 Q 메시지 ${fmt(qs1[0])}, S 코드 ${fmt(qs1[2])}`, w.ok);
+  return { ok: w.ok, ms: w.ms, before, after: w.v, msg: qs1[0], level: qs1[2] };
+}
+async function samplePattern(id) {
+  const v = (await vget(id, IN('A5:L21'))).filter((r) => !isBlankRow(r)).map(row12);
+  if (!v.length) throw new Error('예시 거래 줄 A5:L21 이 비었습니다');
+  return v;
+}
+// Trades in the sample's own column mix, cycled, dated evenly from 2016-01-04 to 2026-11-30 in row order, each with a
+// new ID. Writes RAW in chunks, at most one request every 1.5 seconds. Returns the deposits it added.
+async function fillRows(id, pattern, segs, tag, chunk = 2500) {
+  const total = segs.reduce((n, [a, b]) => n + b - a + 1, 0);
+  const d0 = serial(2016, 1, 4), d1 = serial(2026, 11, 30);
+  let i = 0, dep = 0, last = 0;
+  const depBy = [];
+  for (const [a, b] of segs) {
+    depBy.push(-dep);
+    for (let s = a; s <= b; s += chunk) {
+      const e = Math.min(b, s + chunk - 1), rows = [];
+      for (let r = s; r <= e; r++, i++) {
+        const row = pattern[i % pattern.length].slice();
+        row[0] = d0 + Math.floor((i * (d1 - d0)) / total); row[1] = ''; row[3] = crockId(); row[11] = `${tag} ${i + 1}`;
+        if (row[4] === '입금' && isNum(row[8])) dep += row[8];
+        if (row[4] === '출금' && isNum(row[8])) dep -= row[8];
+        rows.push(row);
+      }
+      const gap = 1500 - (Date.now() - last);
+      if (gap > 0) await sleep(gap);
+      last = Date.now();
+      const body = JSON.stringify({ values: rows });
+      await api(`${SHEETS}${id}/values/${enc(IN(`A${s}:L${e}`))}?valueInputOption=RAW`, { method: 'PUT', headers: JSONH, body });
+      log(`  A${s}:L${e} ${rows.length}줄 씀 (요청 ${Math.round(bytesOf(body) / 1024)}KB, ${Date.now() - last}ms)`);
+    }
+    depBy[depBy.length - 1] += dep;
+  }
+  return { dep, n: i, depBy };
+}
+
+// ---- Exp 5: delete a trade row vs empty its twelve cells
+const DEL_ID = 'tCHTG9X14', EMPTY_ID = 't60S8SG8H';   // sample rows 10 (ISA, buy KRX:000660 x8) and 15 (buy NASDAQ:QQQ x5): no other row trades either code
+const SCALARS = ['owl_total_assets', 'owl_net_deposits', 'owl_xirr', 'owl_first_day', 'owl_twr', 'owl_from_peak', 'owl_max_drawdown', 'owl_div_ytd', 'owl_div_ttm', 'owl_track_cash', 'owl_warning'];
+async function formulaHits(id, m) {
+  const v = await batchVals(id, m.order.map(qs), 'FORMULA');
+  const pats = [['COUNTA(', /COUNTA\s*\(/i], ['COUNT(', /(^|[^A-Z.])COUNT\s*\(/i], ['ROWS(', /ROWS\s*\(/i], ['LOOKUP(2,1/…)', /LOOKUP\s*\(\s*2\s*,\s*1\s*\//i],
+    ['INDEX(…,COUNT…)', /INDEX\s*\([^;]*?,\s*COUNTA?\s*\(/i], ['CHOOSEROWS(…,-1)', /CHOOSEROWS\s*\(.*,\s*-1\s*\)/i], ['MAX(ROW…)', /MAX\s*\(\s*(FILTER\s*\()?ROW/i],
+    ['MATCH(…,1 또는 -1) (단순한 것만)', /MATCH\s*\([^()]*,\s*-?1\s*\)/i], ['XLOOKUP(…,-1) (끝에서부터)', /XLOOKUP\s*\(.*,\s*-1\s*\)/i]];
+  const hits = pats.map(() => []);
+  for (const [rg, rows] of Object.entries(v)) rows.forEach((row, r) => row.forEach((f, c) => {
+    if (typeof f !== 'string' || !f.startsWith('=')) return;
+    pats.forEach(([, re], i) => { const mm = re.exec(f); if (mm) hits[i].push(`${where(`${rg}|${r}|${c}`)} …${f.slice(Math.max(0, mm.index - 30), mm.index + 70)}…`); });
+  }));
+  pats.forEach(([label], i) => log(`  수식 찾기 ${label}: 수식 칸 ${hits[i].length}개${hits[i].length ? ' — ' + hits[i].slice(0, 3).join(' | ') : ''}`));
+  return pats.map(([label], i) => `${label} ${hits[i].length}`).join(', ');
+}
+async function exp5() {
+  const A = await fresh(5, 'A');
+  const names = Object.keys(A.names).sort();
+  log(`  처음 이름 있는 범위 ${names.length}개: ${names.map((n) => `${n}=${nameA1(A, n)}`).join(', ')}`);
+  const snap = (id, list) => () => batchVals(id, [...list, CHK_A2, CHK_ITEMS]);
+  const a0 = cellsOf(await snap(A.id, names)()); await sleep(8000);
+  const a0s = await snap(A.id, names)(), a0b = cellsOf(a0s);
+  const volA = new Set(diffMaps(a0, a0b).map((d) => d.k));
+  log(`  사본 A 를 8초 사이로 두 번 읽음: 저절로 바뀐 칸 ${volA.size}개 (${perRange([...volA].map((k) => ({ k })))}) — 아래 비교에서 뺌`);
+  const found = await formulaHits(A.id, A);
+  const ids0 = await rowsById(A.id, A);
+  const r1 = ids0.at[DEL_ID]?.[0], r2 = ids0.at[EMPTY_ID]?.[0];
+  if (!r1 || !r2) throw new Error(`예시 거래 ${DEL_ID}, ${EMPTY_ID} 를 owl_trades 에서 찾지 못함`);
+  log(`  지울 줄 ${r1}행: ${JSON.stringify(row12(ids0.rows[r1 - ids0.first]))}`);
+  log(`  비울 줄 ${r2}행: ${JSON.stringify(row12(ids0.rows[r2 - ids0.first]))}`);
+  await batch(A.id, [{ deleteDimension: { range: { sheetId: A.inputId, dimension: 'ROWS', startIndex: r1 - 1, endIndex: r1 } } }]);
+  log(`  deleteDimension '${X.input}' ${r1}행 (startIndex ${r1 - 1}, endIndex ${r1}): 받아들여짐`, true);
+  const A1 = await meta(A.id);
+  const moved = names.filter((n) => nameA1(A, n) !== nameA1(A1, n)), gone = names.filter((n) => !A1.names[n]);
+  log(`  지운 뒤 '${X.input}' ${A.inputRows}줄 → ${A1.inputRows}줄; 범위가 바뀐 이름 ${moved.length}개: ${moved.map((n) => `${n} ${nameA1(A, n)} → ${nameA1(A1, n)}`).join(', ') || '없음'}; 그대로 ${names.length - moved.length}개; 사라진 이름 ${gone.join(', ') || '없음'}`);
+  const names1 = names.filter((n) => A1.names[n]);
+  const s1 = await settle(snap(A.id, names1), volA);
+  log(`  지운 뒤 다시 계산이 멈출 때까지 ${s1.ms}ms`);
+  const report = (label, d, m) => {
+    const out = d.filter((x) => !INPUT_NAMES.includes(x.k.split('|')[0]));
+    log(`  ${label} 바뀐 칸: 모두 ${d.length}개, 범위별 ${perRange(d)}`);
+    out.slice(0, 20).forEach((x, i) => log(`    ${label} ${i + 1}: ${where(x.k, m)} ${fmt(x.a)} → ${fmt(x.b)}`));
+    return out;
+  };
+  const d1 = report('줄 지운 뒤', diffMaps(a0b, s1.cells, volA), A1);
+  const ids1 = await rowsById(A.id, A1);
+  const r2b = ids1.at[EMPTY_ID]?.[0];
+  if (!r2b) throw new Error(`지운 뒤 ${EMPTY_ID} 를 찾지 못함`);
+  await vput(A.id, IN(`A${r2b}:L${r2b}`), [blank12()]);
+  const back = row12((await vget(A.id, IN(`A${r2b}:L${r2b}`)))[0]);
+  log(`  ${r2b}행 (지우기 전 ${r2}행) A:L 열두 칸을 "" 로 한 번에 씀 (values.update RAW): 되읽기 ${isBlankRow(back) ? '모두 빈 칸' : JSON.stringify(back)}`, isBlankRow(back));
+  const A2 = await meta(A.id);
+  const moved2 = names1.filter((n) => nameA1(A1, n) !== nameA1(A2, n));
+  const s2 = await settle(snap(A.id, names1), volA);
+  log(`  비운 뒤 다시 계산이 멈출 때까지 ${s2.ms}ms; 범위가 바뀐 이름 ${moved2.length}개 ${moved2.join(', ')}`);
+  const d2 = report('칸 비운 뒤', diffMaps(s1.cells, s2.cells, volA), A2);
+
+  // The reference: a second fresh copy with both trades deleted as rows. Emptying is "exactly that trade" if A equals it.
+  const B = await fresh(5, 'B 기준: 두 줄 다 지움');
+  const b0 = cellsOf(await snap(B.id, names)()); await sleep(8000);
+  const b0b = cellsOf(await snap(B.id, names)());
+  const volB = new Set(diffMaps(b0, b0b).map((d) => d.k));
+  const noise = new Set(diffMaps(a0b, b0b).map((d) => d.k));
+  log(`  사본 B 에서 저절로 바뀐 칸 ${volB.size}개; 손대기 전 A 와 B 가 다른 칸 ${noise.size}개 (${perRange([...noise].map((k) => ({ k })))}) — A·B 비교에서 뺌`);
+  const idsB = await rowsById(B.id, B);
+  const rb = [idsB.at[DEL_ID]?.[0], idsB.at[EMPTY_ID]?.[0]];
+  if (!rb[0] || !rb[1]) throw new Error('사본 B 에서 예시 거래를 찾지 못함');
+  await batch(B.id, rb.sort((x, y) => y - x).map((r) => ({ deleteDimension: { range: { sheetId: B.inputId, dimension: 'ROWS', startIndex: r - 1, endIndex: r } } })));
+  log(`  사본 B: ${rb.join('행, ')}행을 deleteDimension 한 번의 batchUpdate 로 지움 (아래 줄 먼저)`, true);
+  const B1 = await meta(B.id);
+  const sB = await settle(snap(B.id, names.filter((n) => B1.names[n])), volB);
+  const skip = new Set([...volA, ...volB, ...noise]);
+  const strip = (mp) => new Map([...mp].filter(([k]) => !INPUT_NAMES.includes(k.split('|')[0])));
+  const dAB = diffMaps(strip(s2.cells), strip(sB.cells), skip);
+  log(`  A(한 줄 지우고 한 줄 비움) 와 B(두 줄 지움) 의 차이, 입력 줄 이름 셋 빼고, 뺀 칸 ${skip.size}개: ${dAB.length}칸, 범위별 ${perRange(dAB)}`, dAB.length === 0);
+  dAB.slice(0, 20).forEach((x, i) => log(`    A≠B ${i + 1}: ${where(x.k, A2)} A ${fmt(x.a)} / B ${fmt(x.b)}`));
+  const list = async (id) => (await vget(id, 'owl_trades')).filter((r) => !isBlankRow(r)).map((r) => JSON.stringify(row12(r)));
+  const [la, lb] = [await list(A.id), await list(B.id)];
+  const sameList = la.length === lb.length && la.every((x, i) => x === lb[i]);
+  log(`  빈 줄을 빼고 본 owl_trades 거래: A ${la.length}줄, B ${lb.length}줄, 순서까지 같음 ${sameList ? '예' : '아니오'}`, sameList);
+  log('  합계 나란히 (처음 A | 줄 지운 뒤 A | 칸 비운 뒤 A | 두 줄 지운 B):');
+  SCALARS.forEach((n) => { const k = `${n}|0|0`; log(`    ${n}: ${fmt(a0b.get(k))} | ${fmt(s1.cells.get(k))} | ${fmt(s2.cells.get(k))} | ${fmt(sB.cells.get(k))}`); });
+  for (let i = 0; i < 36; i++) {
+    const lab = a0b.get(`${CHK_ITEMS}|${i}|0`);
+    if (lab === undefined) continue;
+    const k = `${CHK_ITEMS}|${i}|2`;
+    log(`    검증 ${5 + i}행 ${lab}: ${fmt(a0b.get(k))} | ${fmt(s1.cells.get(k))} | ${fmt(s2.cells.get(k))} | ${fmt(sB.cells.get(k))}`);
+  }
+  const v = (c) => fmt(c.get(`${CHK_A2}|0|0`));
+  say(5, `deleteDimension ${r1}행: '${X.input}' ${A.inputRows}→${A1.inputRows}줄; owl_trades ${nameA1(A, 'owl_trades')}→${nameA1(A1, 'owl_trades')}, owl_trade_checks ${nameA1(A, 'owl_trade_checks')}→${nameA1(A1, 'owl_trade_checks')}, owl_trade_check_levels ${nameA1(A, 'owl_trade_check_levels')}→${nameA1(A1, 'owl_trade_check_levels')}; 범위가 바뀐 이름 ${moved.length}/${names.length} (${moved.join(', ') || '없음'}), 사라진 이름 ${gone.length}`);
+  say(5, `줄 지운 뒤 바뀐 값 (입력 줄 이름 셋과 저절로 바뀌는 칸 ${volA.size}개 빼고): ${d1.length}칸, 범위별 ${perRange(d1)}`);
+  say(5, `${r2b}행 열두 칸 비운 뒤: 범위가 바뀐 이름 ${moved2.length}개; 바뀐 값 (같은 조건) ${d2.length}칸, 범위별 ${perRange(d2)}`);
+  say(5, `칸 비운 A 와 두 줄을 지운 B 의 값 차이 (입력 줄 이름 셋, 저절로 바뀌는 칸, 처음부터 A·B 가 다른 칸 모두 ${skip.size}개 빼고): ${dAB.length}칸${dAB.length ? ' — ' + perRange(dAB) : ''}; 빈 줄 뺀 거래 목록 같음 ${sameList ? '예' : '아니오'}`);
+  say(5, `검증 시트 A2: 처음 ${v(a0b)} → 줄 지운 뒤 ${v(s1.cells)} → 칸 비운 뒤 ${v(s2.cells)}; B ${v(sB.cells)} (B열은 예시 거래 전체로 미리 계산한 값이라 거래를 빼면 '다름' 이 나옴)`);
+  say(5, `시트 수식 찾기 (모든 시트, FORMULA): ${found}`);
+}
+
+// ---- Exp 6: a trade on row 1,005, then 20,000 trade rows and one open-ended read
+async function exp6() {
+  const f = await fresh(6, 'rows');
+  const id = f.id;
+  let rows = f.inputRows;
+  if (rows < 1005) {
+    await batch(id, [{ appendDimension: { sheetId: f.inputId, dimension: 'ROWS', length: 1005 - rows } }]);
+    log(`  '${X.input}' 가 ${rows}줄이라 appendDimension 으로 ${1005 - rows}줄 늘려 1,005행을 만듦 (서식·입력 규칙 없는 줄)`);
+    rows = 1005;
+  } else log(`  '${X.input}' 가 이미 ${rows}줄: 1,005행이 있음`);
+  const c1005 = await countedOn(id, 1005, 'exp6 1,005행');
+  const m1 = await meta(id);
+  log(`  1,005행에 쓴 뒤 owl_trades = ${nameA1(m1, 'owl_trades')}`);
+  // Fill to 20,000 trade rows: rows 5 to 20,004, the sample's 17 and row 1,005 kept.
+  const LAST = 20004;
+  if (rows < LAST) {
+    await batch(id, [{ appendDimension: { sheetId: f.inputId, dimension: 'ROWS', length: LAST - rows } }]);
+    log(`  appendDimension ${LAST - rows}줄: '${X.input}' ${rows} → ${LAST}줄`);
+  }
+  const pattern = await samplePattern(id);
+  const firstFill = 5 + pattern.length;
+  const before = await money(id);
+  const t0 = Date.now();
+  const { dep, n, depBy } = await fillRows(id, pattern, [[firstFill, 1004], [1006, LAST]], 'exp6');
+  const wrote = Date.now();
+  log(`  ${n}줄 씀 (${firstFill}~1,004행, 1,006~${LAST.toLocaleString()}행), ${wrote - t0}ms; 그 안의 입금 합 ${dep.toLocaleString()} (모두 KRW), 그중 1,004행까지 ${depBy[0].toLocaleString()}`);
+  // Row 1,005 said whether rows below the block are counted: wait for the total that matches its answer.
+  const wantBlock = before.net + depBy[0];
+  const want = c1005.ok ? before.net + dep : wantBlock;
+  log(`  바라는 순입금: ${want.toLocaleString()} (${c1005.ok ? '1,005행이 셈에 들어갔으므로 2만 줄 모두' : '1,005행이 셈에 안 들어갔으므로 5~1,004행만'}); 5~1,004행만이면 ${wantBlock.toLocaleString()}, 모두면 ${(before.net + dep).toLocaleString()}`);
+  let seen = before.net, changes = 0;
+  const w = await waitFor(async () => {
+    const v = await money(id);
+    if (!same(v.net, seen) && changes++ < 8) log(`    쓰고 ${Math.round((Date.now() - wrote) / 1000)}초: 순입금 ${fmt(v.net)}`);
+    seen = v.net;
+    return v;
+  }, (v) => isNum(v.net) && same(v.net, want), 600000, 5000);
+  log(`  다시 계산: 순입금 ${fmt(before.net)} → ${fmt(w.v.net)} (바라는 값 ${want.toLocaleString()}), ${w.ok ? `마지막 쓰기부터 ${w.ms}ms 안에 맞음 (5초마다 확인)` : '10분 안에 맞지 않음'}`, w.ok);
+  const cnt = (await vget(id, IN(`D5:D${LAST}`))).filter((r) => r[0] !== undefined && r[0] !== '').length;
+  log(`  D열(ID)이 찬 줄 ${cnt.toLocaleString()}개`, cnt === 20000);
+  const base = `${SHEETS}${id}/values`;
+  const opt = 'valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER';
+  const measure = async (label, url) => {
+    performance.clearResourceTimings();
+    const res = await apiRaw(url);
+    const body = JSON.parse(res.text);
+    const nrows = body.values ? body.values.length : (body.valueRanges || []).reduce((k, x) => k + (x.values || []).length, 0);
+    const w = await wire(res);
+    log(`  읽기 ${label}: ${nrows.toLocaleString()}줄, 응답 ${res.bytes.toLocaleString()}B (${(res.bytes / 1048576).toFixed(2)}MB), ${res.ms}ms; ${w}`);
+    return { nrows, ...res, wire: w };
+  };
+  const all = await measure(`${X.input}!A5:L (끝 줄 없음)`, `${base}/${enc(IN('A5:L'))}?${opt}`);
+  const half = await measure(`${X.input}!A5:L10004 (1만 줄)`, `${base}/${enc(IN('A5:L10004'))}?${opt}`);
+  const one = await measure(`owl_trades (이름, 1,000줄)`, `${base}/owl_trades?${opt}`);
+  const two = await measure('한 요청에 둘: A5:L10004 + A10005:L', `${base}:batchGet?ranges=${enc(IN('A5:L10004'))}&ranges=${enc(IN('A10005:L'))}&${opt}`);
+  // A split read whose second range starts below the sheet's last row (the sheet lost rows since the app last looked).
+  let past;
+  try { const r = await apiRaw(`${base}:batchGet?ranges=${enc(IN('A5:L10004'))}&ranges=${enc(IN(`A${LAST + 1}:L`))}&${opt}`); past = `받아들여짐 (${r.bytes}B)`; }
+  catch (e) { past = `거부 ${e.status} — ${why(e).slice(0, 200)}`; }
+  log(`  둘째 범위가 시트 끝(${LAST}행) 아래에서 시작하는 읽기 A${LAST + 1}:L : ${past}`);
+  say(6, `시트의 마지막 줄 아래에서 시작하는 범위 (A${LAST + 1}:L, 시트는 ${LAST}줄) 를 함께 읽기: ${past}`);
+  say(6, `1,005행 (이름 owl_trades ${nameA1(m1, 'owl_trades')} 바로 아래) 에 쓴 입금 ${AMT.toLocaleString()}: 합계에 ${c1005.ok ? `들어감 (${c1005.ms}ms)` : '들어가지 않음'}; 순입금 ${fmt(c1005.before.net)} → ${fmt(c1005.after.net)}; 그 줄 Q 메시지 ${fmt(c1005.msg)}`);
+  say(6, `거래 20,000줄 (5~${LAST.toLocaleString()}행) 채운 뒤 순입금 ${w.ok ? `맞음, 마지막 쓰기부터 ${w.ms}ms` : `10분 안에 맞지 않음 (${fmt(w.v.net)}, 바라는 값 ${want})`}; ID 찬 줄 ${cnt}`);
+  say(6, `끝 줄 없는 읽기 A5:L UNFORMATTED: ${all.nrows}줄, ${all.bytes}B, ${all.ms}ms; 1만 줄 ${half.bytes}B ${half.ms}ms; owl_trades 1,000줄 ${one.bytes}B ${one.ms}ms; 둘로 나눈 한 요청 ${two.bytes}B ${two.ms}ms`);
+  say(6, `압축 (끝 줄 없는 읽기): ${all.wire}`);
+}
+
+// ---- Exp 14: growing the block
+async function dvRowsX(id, rows, max) {
+  const ok = rows.filter((r) => r <= max);
+  if (!ok.length) return { text: '읽을 줄 없음', count: {} };
+  const q = ok.map((r) => 'ranges=' + enc(IN(`A${r}:L${r}`))).join('&');
+  const g = await api(`${SHEETS}${id}?${q}&fields=${enc('sheets(properties(title),data(startRow,rowData(values(dataValidation(condition(type),strict),userEnteredFormat(numberFormat(type,pattern))))))')}`);
+  const count = {}, parts = {};
+  ((g.sheets || []).find((s) => s.properties?.title === X.input)?.data || []).forEach((d) => {
+    const cells = d.rowData?.[0]?.values || [], r = (d.startRow ?? 0) + 1;
+    const dv = cells.map((c, j) => (c.dataValidation ? `${colName(j)}=${c.dataValidation.condition?.type}` : null)).filter(Boolean);
+    count[r] = dv.length;
+    parts[r] = `${r}행 규칙 ${dv.length}칸 [${dv.join(' ')}] 서식 A=${cells[0]?.userEnteredFormat?.numberFormat?.pattern ?? '없음'} D=${cells[3]?.userEnteredFormat?.numberFormat?.pattern ?? '없음'}`;
+  });
+  return { text: ok.map((r) => parts[r] ?? `${r}행 응답에 없음`).join(' / '), count };
+}
+async function facts14(id, label, dvList) {
+  const m = await meta(id);
+  const st = await api(SHEETS + id + '?fields=' + enc('sheets(properties(sheetId,title),conditionalFormats(ranges),basicFilter(range))'));
+  const inp = (st.sheets || []).find((s) => s.properties.title === X.input) || {};
+  const rules = inp.conditionalFormats || [];
+  const ends = {}, starts = {};
+  rules.forEach((c) => (c.ranges || []).forEach((r) => { ends[r.endRowIndex ?? '끝 없음'] = (ends[r.endRowIndex ?? '끝 없음'] || 0) + 1; starts[(r.startRowIndex ?? 0) + 1] = (starts[(r.startRowIndex ?? 0) + 1] || 0) + 1; }));
+  const endsText = Object.entries(ends).map(([k, v]) => `${k}행 ${v}개`).join(', ');
+  const filter = inp.basicFilter ? a1(inp.basicFilter.range || {}, m.titles) : '없음';
+  const dv = await dvRowsX(id, dvList, m.inputRows);
+  const ids = await rowsById(id, m);
+  const anchor = (await vget(id, IN(`T995:T${m.inputRows}`))).findIndex((r) => r[0] === '.');
+  log(`  [${label}] '${X.input}' ${m.inputRows}줄; owl_trades ${nameA1(m, 'owl_trades')}, owl_trade_checks ${nameA1(m, 'owl_trade_checks')}, owl_trade_check_levels ${nameA1(m, 'owl_trade_check_levels')}`);
+  log(`  [${label}] 조건부 서식 규칙 ${rules.length}개, 범위의 첫 줄: ${Object.entries(starts).map(([k, v]) => `${k}행 ${v}개`).join(', ')}; 끝 줄: ${endsText}`);
+  log(`  [${label}] 필터 범위 ${filter}; 끝 표시 '.' (T열) ${anchor < 0 ? '찾지 못함' : `${995 + anchor}행`}`);
+  log(`  [${label}] 입력 규칙·서식 — ${dv.text}`);
+  const span = (n) => { const g = m.names[n]; return g ? `${(g.startRowIndex ?? 0) + 1}-${g.endRowIndex}` : '없음'; };
+  return { m, rows: m.inputRows, names: Object.fromEntries(INPUT_NAMES.map((n) => [n, nameA1(m, n)])), sameRows: new Set(INPUT_NAMES.map(span)).size === 1, ends: endsText, filter, dv: dv.count, ids, anchor: anchor < 0 ? null : 995 + anchor };
+}
+async function fillBlock(f, tag) {
+  const pattern = await samplePattern(f.id);
+  const before = await money(f.id);
+  const { dep, n } = await fillRows(f.id, pattern, [[5 + pattern.length, 1004]], tag);
+  const w = await waitFor(() => money(f.id), (v) => isNum(v.net) && same(v.net, before.net + dep), 180000, 4000);
+  log(`  ${n}줄 채워 5~1,004행이 모두 거래: 순입금 ${fmt(before.net)} → ${fmt(w.v.net)} (바라는 값 ${(before.net + dep).toLocaleString()}), ${w.ok ? `${w.ms}ms 안에 맞음` : '3분 안에 맞지 않음'}`, w.ok);
+}
+const facts14Say = (n, b, a, what) => {
+  say(n, `${what}: '${X.input}' ${b.rows}→${a.rows}줄; owl_trades ${b.names.owl_trades}→${a.names.owl_trades}; owl_trade_checks ${b.names.owl_trade_checks}→${a.names.owl_trade_checks}; owl_trade_check_levels ${b.names.owl_trade_check_levels}→${a.names.owl_trade_check_levels}; 세 이름이 같은 줄 ${a.sameRows ? '예' : '아니오'}`);
+  say(n, `조건부 서식 범위의 끝 줄: 전 ${b.ends} → 뒤 ${a.ends}; 필터 범위 ${b.filter} → ${a.filter}; 끝 표시 '.' ${b.anchor ?? '없음'}행 → ${a.anchor ?? '없음'}행`);
+  say(n, `입력 규칙이 있는 칸 (A~L 12칸 중): 전 ${Object.entries(b.dv).map(([r, k]) => `${r}행 ${k}`).join(', ')} / 뒤 ${Object.entries(a.dv).map(([r, k]) => `${r}행 ${k}`).join(', ')}`);
+};
+async function exp14api() {
+  const f = await fresh('14A', 'api');
+  await fillBlock(f, 'exp14');
+  const b = await facts14(f.id, '끼우기 전', [1003, 1004, 1005]);
+  const lastId = String(row12(b.ids.rows[1004 - b.ids.first])[3]);
+  const net0 = (await money(f.id)).net;
+  await batch(f.id, [{ insertDimension: { range: { sheetId: f.inputId, dimension: 'ROWS', startIndex: 1003, endIndex: 2003 }, inheritFromBefore: true } }]);
+  log(`  insertDimension '${X.input}' 1,000줄, 1,004행 앞 (startIndex 1003, endIndex 2003), inheritFromBefore true: 받아들여짐`, true);
+  const a = await facts14(f.id, '끼운 뒤', [1003, 1004, 1500, 2003, 2004, 2005]);
+  const net1 = (await money(f.id)).net;
+  const lastNow = a.ids.at[lastId] || [];
+  log(`  옛 1,004행 거래 ${lastId}: 지금 ${lastNow.join(',') || '이름 범위 안에 없음'}행; 순입금 끼우기 전 ${fmt(net0)}, 뒤 ${fmt(net1)}`, same(net0, net1));
+  const c = await countedOn(f.id, 1004, 'exp14 새 줄 1,004행');
+  facts14Say('14A', b, a, 'insertDimension 1,000줄 (1,004행 앞, inheritFromBefore)');
+  say('14A', `옛 1,004행 거래는 ${lastNow.join(',') || '(owl_trades 안에 없음)'}행; 끼운 뒤 순입금 ${same(net0, net1) ? '그대로' : `${fmt(net0)} → ${fmt(net1)}`}; 새 줄 1,004행에 쓴 입금 ${AMT.toLocaleString()} 합계에 ${c.ok ? '들어감' : '들어가지 않음'}, Q ${fmt(c.msg)}, S ${fmt(c.level)}`);
+}
+async function exp14hand() {
+  const f = await fresh('14B', 'hand');
+  await fillBlock(f, 'exp14hand');
+  const b = await facts14(f.id, '손 삽입 전', [1003, 1004, 1005]);
+  const lastId = String(row12(b.ids.rows[1004 - b.ids.first])[3]);
+  store.set('exp14hand', { id: f.id, at: Date.now(), before: { rows: b.rows, names: b.names, sameRows: b.sameRows, ends: b.ends, filter: b.filter, dv: b.dv, anchor: b.anchor }, lastId, net: (await money(f.id)).net });
+  log(`  할 일: 위 주소를 열고 '${X.input}' 탭에서 1004 행 번호를 오른쪽 클릭 → "아래에 행 1개 삽입". 다른 것은 바꾸지 말고, 끝나면 "실험 14-다" 를 누르세요`);
+  say('14B', `손으로 늘릴 사본 준비: ${sheetUrl(f.id)} ; '${X.input}' ${b.rows}줄, owl_trades ${b.names.owl_trades}, 1,004행 거래 ${lastId}`);
+}
+async function exp14read() {
+  const s = store.get('exp14hand');
+  if (!s) throw new Error('14-나 가 만든 사본이 없습니다. 먼저 "실험 14-나" 를 누르세요');
+  log(`EXP 14C 읽는 시트 (14-나 가 만듦, ${ago(Date.now() - s.at)} 전): ${sheetUrl(s.id)}`);
+  const a = await facts14(s.id, '손 삽입 뒤', [1003, 1004, 1005, 1006]);
+  if (a.rows === s.before.rows) log(`  줄 수가 ${a.rows} 그대로: 손으로 끼운 줄이 없는 것 같음`, false);
+  const lastNow = a.ids.at[s.lastId] || [];
+  log(`  1,004행이던 거래 ${s.lastId}: 지금 ${lastNow.join(',') || 'owl_trades 안에 없음'}행`);
+  const c = await countedOn(s.id, 1005, 'exp14 손으로 끼운 1,005행');
+  facts14Say('14C', s.before, a, '손으로 "아래에 행 1개 삽입" (1,004행)');
+  say('14C', `1,004행이던 거래는 ${lastNow.join(',') || '(owl_trades 안에 없음)'}행; 새 줄 1,005행에 쓴 입금 ${AMT.toLocaleString()} 합계에 ${c.ok ? '들어감' : '들어가지 않음'}, Q ${fmt(c.msg)}, S ${fmt(c.level)}`);
+}
+
+// ---- Exp 7: two writers at once, #168's chosen method against values.append
+async function exp7copy(label) {
+  const f = await fresh(7, label);
+  await vput(f.id, IN('A10:L10'), [blank12()]);
+  await vput(f.id, IN('A16:L21'), Array.from({ length: 6 }, blank12));
+  const ids = await rowsById(f.id, f);
+  const used = ids.rows.map((r, i) => (isBlankRow(r) ? null : ids.first + i)).filter(Boolean);
+  log(`  10행과 16~21행을 비움: 거래가 있는 줄 ${used.join(',')} (${used.length}개)`, used.length === 10);
+  return { ...f, ten: Object.fromEntries(used.map((r) => [String(row12(ids.rows[r - ids.first])[3]), r])) };
+}
+const mk7 = (method, round, who) => { const r = deposit(`exp7 ${method} r${round} ${who}`, 10000 + round * 10 + (who === 'A' ? 1 : 2)); return r; };
+async function chosen(f, round, who) {
+  const row = mk7('chosen', round, who), tries = [];
+  for (let k = 0; k < 3; k++) {
+    const v = await vget(f.id, 'owl_trades');
+    let i = 0;
+    while (i < v.length && !isBlankRow(v[i])) i++;
+    if (i >= 1000) return { id: row[3], who, tries, result: 'full' };
+    const r = f.first + i;
+    await vput(f.id, IN(`A${r}:L${r}`), [row]);
+    const back = row12((await vget(f.id, IN(`A${r}:L${r}`)))[0]);
+    const ok = sameRow(row, back);
+    tries.push({ r, ok, other: back[3] });
+    if (ok) return { id: row[3], who, tries, result: 'saved', row: r };
+  }
+  return { id: row[3], who, tries, result: 'gave up' };
+}
+async function appended(f, round, who) {
+  const row = mk7('append', round, who);
+  const r = await api(`${SHEETS}${f.id}/values/owl_trades:append?valueInputOption=RAW&insertDataOption=OVERWRITE`, { method: 'POST', headers: JSONH, body: JSON.stringify({ values: [row] }) });
+  const ur = r.updates?.updatedRange || '';
+  const mm = /^(.*)!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ur);
+  const title = mm ? mm[1].replace(/^'|'$/g, '').replace(/''/g, "'") : null;
+  const back = ur ? row12((await vget(f.id, ur))[0]) : [];
+  return { id: row[3], who, ur, title, row: mm ? Number(mm[3]) : null, cols: mm ? `${mm[2]}:${mm[4] || mm[2]}` : null, ok: ur ? sameRow(row, back) : false, other: back[3] };
+}
+async function exp7half(f, method) {
+  const g = f.names.owl_trades;
+  f.first = (g.startRowIndex ?? 0) + 1;
+  const res = [];
+  const t0 = Date.now();
+  for (let round = 1; round <= 20; round++) {
+    const pair = await Promise.all(['A', 'B'].map((w) => (method === 'chosen' ? chosen(f, round, w) : appended(f, round, w))));
+    res.push(...pair.map((p) => ({ ...p, round })));
+    const d = (p) => (method === 'chosen'
+      ? p.tries.map((t) => `${t.r}행 ${t.ok ? '되읽기 맞음' : `되읽기 다름 (D=${fmt(t.other)})`}`).join(' → ') + (p.result === 'gave up' ? ' → 세 번 다 다름, 멈춤' : p.result === 'full' ? ' → 빈 줄 없음' : '')
+      : `${p.ur || '(updatedRange 없음)'} ${p.ok ? '되읽기 맞음' : `되읽기 다름 (D=${fmt(p.other)})`}`);
+    log(`  r${String(round).padStart(2, '0')} ${method}: A ${d(pair[0])} / B ${d(pair[1])}`);
+    await sleep(4000);
+  }
+  log(`  20번 ${Math.round((Date.now() - t0) / 1000)}초; 3초 뒤 시트 전체를 다시 읽어 확인`);
+  await sleep(3000);
+  const m = await meta(f.id);
+  const all = await vget(f.id, IN('A5:L'));
+  const at = {};
+  all.forEach((r, i) => { if (r[3]) (at[String(r[3])] ||= []).push(5 + i); });
+  const g2 = m.names.owl_trades || {};
+  const [lo, hi] = [(g2.startRowIndex ?? 0) + 1, g2.endRowIndex];
+  const lost = res.filter((p) => !at[p.id]), twice = res.filter((p) => (at[p.id] || []).length > 1);
+  const tenOk = Object.entries(f.ten).filter(([id, r]) => (at[id] || []).includes(r)).length;
+  const rowsLanded = res.map((p) => (at[p.id] || [])[0]).filter(Boolean);
+  const hole = res.filter((p) => (at[p.id] || []).includes(10)).map((p) => `r${p.round} ${p.who}`);
+  lost.forEach((p) => log(`    잃음: r${p.round} ${p.who} ${p.id} (${method === 'chosen' ? `${p.result}, 마지막 되읽기 ${p.tries.at(-1)?.ok ? '맞음' : '다름'}` : `${p.ur}, 되읽기 ${p.ok ? '맞음' : '다름'}`})`, false));
+  log(`  owl_trades 처음 ${nameA1(f, 'owl_trades')} → 끝 ${nameA1(m, 'owl_trades')}; 처음 거래 열 개 중 제자리 ${tenOk}/10; 거래가 든 줄 범위 ${Math.min(...rowsLanded)}~${Math.max(...rowsLanded)}`);
+  if (method === 'chosen') {
+    const retries = res.reduce((n, p) => n + p.tries.length - 1, 0), noticed = res.reduce((n, p) => n + p.tries.filter((t) => !t.ok).length, 0);
+    const missed = lost.filter((p) => p.result === 'saved');
+    say(7, `정한 방법 (#168: owl_trades 새로 읽기 → 맨 위 빈 줄 → values.update 한 번 → 되읽기, 세 번까지): 거래 40건 중 남음 ${40 - lost.length}, 잃음 ${lost.length}, 두 줄에 있음 ${twice.length}; 되읽기가 덮임을 알아챈 횟수 ${noticed} (다시 시도 ${retries}번), 세 번 다 실패 ${res.filter((p) => p.result === 'gave up').length}건`);
+    say(7, `정한 방법: 되읽기는 저장됐다 했는데 끝에 없는 거래 ${missed.length}건${missed.length ? ' (' + missed.map((p) => `r${p.round} ${p.who} ${p.row}행`).join(', ') + ')' : ''}; 10행(처음의 빈 줄)에 든 거래 ${hole.join(', ') || '없음'}; 처음 거래 열 개 제자리 ${tenOk}/10; owl_trades ${nameA1(m, 'owl_trades')}`);
+  } else {
+    const outBlock = res.filter((p) => p.title !== X.input || p.row < 5 || p.row > 1004);
+    const outName = res.filter((p) => p.title !== m.titles[g2.sheetId ?? 0] || p.row < lo || p.row > hi || p.cols !== 'A:L');
+    const unseen = res.filter((p) => !p.ok);
+    say(7, `values.append (owl_trades, OVERWRITE, RAW): 거래 40건 중 남음 ${40 - lost.length}, 잃음 ${lost.length}, 두 줄에 있음 ${twice.length}; 되읽기가 제 ID 를 못 본 것 ${unseen.length}건; 쓴 곳(updatedRange) 의 줄 ${res.map((p) => p.row).join(',')}`);
+    say(7, `values.append: 5~1,004행 밖 ${outBlock.length}건${outBlock.length ? ' (' + outBlock.map((p) => `r${p.round} ${p.who} ${p.ur}`).join(', ') + ')' : ''}; owl_trades (${nameA1(m, 'owl_trades')}) 밖이거나 A:L 이 아닌 것 ${outName.length}건; 10행(처음의 빈 줄)에 든 거래 ${hole.join(', ') || '없음'}; 처음 거래 열 개 제자리 ${tenOk}/10`);
+  }
+}
+async function exp7() {
+  const a = await exp7copy('정한 방법');
+  const b = await exp7copy('append');
+  log('  가. 정한 방법 (#168), 두 기기가 동시에, 20번');
+  await exp7half(a, 'chosen');
+  log('  나. values.append (OVERWRITE, 범위 owl_trades), 두 기기가 동시에, 20번');
+  await exp7half(b, 'append');
+}
+
+// ---- Exp 8: the spreadsheet's locale changed to de_DE, then fr_FR
+async function exp8() {
+  const f = await fresh(8, 'locale');
+  const id = f.id, loc0 = f.props.locale;
+  const read = () => batchVals(id, f.order.map(qs));
+  const o1 = cellsOf(await read()); await sleep(10000);
+  const o2s = await read(), o2 = cellsOf(o2s);
+  const vol = new Set(diffMaps(o1, o2).map((d) => d.k));
+  log(`  원래 지역 ${loc0}: 모든 시트 ${f.order.length}개를 10초 사이로 두 번 읽음 (값 있는 칸 ${o2.size}개); 저절로 바뀐 칸 ${vol.size}개 (${perRange([...vol].map((k) => ({ k })))}) — 비교에서 뺌`);
+  const setLocale = async (loc) => {
+    await batch(id, [{ updateSpreadsheetProperties: { properties: { locale: loc }, fields: 'locale' } }]);
+    const p = (await api(SHEETS + id + '?fields=properties(locale)')).properties;
+    log(`  지역을 ${loc} 로: 되읽은 지역 ${p.locale}`, p.locale === loc);
+    await sleep(5000);
+    const s = await settle(read, vol);
+    log(`  다시 계산이 멈출 때까지 ${s.ms + 5000}ms`);
+    return { got: p.locale, cells: s.cells };
+  };
+  const out = {};
+  for (const loc of ['de_DE', 'fr_FR']) {
+    const s = await setLocale(loc);
+    const d = diffMaps(o2, s.cells, vol);
+    out[loc] = { d, got: s.got };
+    log(`  ${loc}: 다른 칸 ${d.length}개, 시트별 ${perRange(d)}`);
+    d.slice(0, 20).forEach((x, i) => log(`    ${loc} 차이 ${i + 1}: ${where(x.k)} ${fmt(x.a)} → ${fmt(x.b)}`));
+  }
+  const back = await setLocale(loc0);
+  const dr = diffMaps(o2, back.cells, vol), drk = new Set(dr.map((x) => x.k));
+  log(`  원래 지역 ${loc0} 로 되돌린 뒤에도 처음과 다른 칸 ${dr.length}개 (${perRange(dr)})`);
+  for (const loc of ['de_DE', 'fr_FR']) {
+    const { d, got } = out[loc];
+    say(8, `${loc} (되읽은 지역 ${got}): 처음(${loc0})과 다른 칸 ${d.length}개, 시트별 ${perRange(d)}; 그중 ${loc0} 로 되돌린 뒤에도 다른 칸 ${d.filter((x) => drk.has(x.k)).length}개; 저절로 바뀌는 칸 ${vol.size}개는 뺌`);
+  }
+  say(8, `${loc0} 로 되돌린 뒤 처음과 다른 칸 ${dr.length}개${dr.length ? ' — ' + dr.slice(0, 5).map((x) => `${where(x.k)} ${fmt(x.a)}→${fmt(x.b)}`).join(' | ') : ''}`);
+}
+
+// ---- Exp 10: the size of one problem row, with its format and as #153's two values
+async function exp10() {
+  const f = await fresh(10, 'row');
+  const id = f.id, first = (f.names.owl_trade_check_levels?.startRowIndex ?? 4) + 1;
+  let lv = await vget(id, 'owl_trade_check_levels');
+  let i = lv.findIndex((r) => r[0] === 1);
+  if (i < 0) {
+    const ids = await rowsById(id, f);
+    const k = ids.rows.findIndex((r) => r[4] === '입금');
+    if (k < 0) throw new Error('문제 줄도 입금 줄도 없음');
+    const r = ids.first + k;
+    await vput(id, IN(`H${r}`), [[1]]);
+    log(`  문제로 표시된 줄이 없어 ${r}행(입금)의 수량 H${r} 에 1 을 씀 (#153 의 시험과 같은 문제)`);
+    const w = await waitFor(async () => (await vget(id, 'owl_trade_check_levels'))[r - first]?.[0], (v) => v === 1, 60000);
+    if (!w.ok) throw new Error(`${r}행의 코드가 60초 안에 1 이 되지 않음 (${fmt(w.v)})`);
+    lv = await vget(id, 'owl_trade_check_levels');
+    i = r - first;
+  }
+  const r = first + i;
+  const msg = (await vget(id, IN(`Q${r}`)))[0]?.[0];
+  log(`  문제 줄 ${r}행: 메시지 ${fmt(msg)}, 코드 ${fmt(lv[i]?.[0])}`);
+  const grid = await apiRaw(`${SHEETS}${id}?ranges=${enc(IN(`A${r}:S${r}`))}&fields=${enc('sheets(data(rowData(values)))')}`);
+  const color = await apiRaw(`${SHEETS}${id}?ranges=${enc(IN(`Q${r}`))}&fields=${enc('sheets(data(rowData(values(formattedValue,effectiveFormat(textFormat(foregroundColor,foregroundColorStyle))))))')}`);
+  const two = await apiRaw(`${SHEETS}${id}/values:batchGet?ranges=${enc(IN(`Q${r}`))}&ranges=${enc(IN(`S${r}`))}&valueRenderOption=UNFORMATTED_VALUE`);
+  const colorAll = await apiRaw(`${SHEETS}${id}?ranges=${enc(IN('Q5:Q1004'))}&fields=${enc('sheets(data(rowData(values(formattedValue,effectiveFormat(textFormat(foregroundColor,foregroundColorStyle))))))')}`);
+  const twoAll = await apiRaw(`${SHEETS}${id}/values:batchGet?ranges=owl_trade_checks&ranges=owl_trade_check_levels&valueRenderOption=UNFORMATTED_VALUE`);
+  const fg = (JSON.parse(color.text).sheets || []).find((s) => s.data?.[0]?.rowData)?.data?.[0]?.rowData?.[0]?.values?.[0]?.effectiveFormat?.textFormat;
+  log(`  ${r}행 A:S 그리드 데이터 (모든 칸 정보, 서식 포함): ${grid.bytes}B, ${grid.ms}ms`);
+  log(`  ${r}행 메시지 칸 Q 하나, 보이는 값과 글자색만: ${color.bytes}B, ${color.ms}ms; 글자색 ${JSON.stringify(fg?.foregroundColor ?? fg?.foregroundColorStyle ?? null)}`);
+  log(`  ${r}행 #153 의 두 값 (Q${r} 메시지, S${r} 코드, UNFORMATTED): ${two.bytes}B, ${two.ms}ms — ${two.text.replace(/\s+/g, ' ').slice(0, 200)}`);
+  log(`  1,000줄 전체: Q5:Q1004 보이는 값+글자색 ${colorAll.bytes}B ${colorAll.ms}ms / 두 이름 값 ${twoAll.bytes}B ${twoAll.ms}ms`);
+  say(10, `문제 줄 ${r}행 (메시지 ${fmt(msg)}, 코드 ${fmt(lv[i]?.[0])}): 서식 포함 A:S 그리드 데이터 ${grid.bytes}B; 메시지 칸의 보이는 값+글자색 ${color.bytes}B; #153 의 두 값 ${two.bytes}B`);
+  say(10, `1,000줄: 메시지 열의 보이는 값+글자색 ${colorAll.bytes}B, 두 이름(owl_trade_checks, owl_trade_check_levels) 값 ${twoAll.bytes}B`);
+}
+
 // ---------------------------------------------------------------- wiring
 let busy = false;
 const run = (f) => async () => {
@@ -930,6 +1533,14 @@ $('ctRows').onclick = run(ctRows);
 $('ctIdCol').onclick = run(ctIdCol);
 $('ctMove').onclick = run(ctMove);
 $('ctTwo').onclick = run(ctTwo);
+$('e5').onclick = run(experiment(5, 15, exp5));
+$('e6').onclick = run(experiment(6, 25, exp6));
+$('e14a').onclick = run(experiment('14A', 10, exp14api));
+$('e14b').onclick = run(experiment('14B', 5, exp14hand));
+$('e14c').onclick = run(experiment('14C', 5, exp14read));
+$('e7').onclick = run(experiment(7, 15, exp7));
+$('e8').onclick = run(experiment(8, 10, exp8));
+$('e10').onclick = run(experiment(10, 5, exp10));
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
 $('clear').onclick = () => { store.set('log', []); render(); };
 render();
