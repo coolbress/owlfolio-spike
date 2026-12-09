@@ -1655,9 +1655,52 @@ function takeRedirectAnswer() {
   return true;
 }
 
+// ---------------------------------------------------------------- #157 experiment 1: PKCE, no client secret
+// Asks Google for a code instead of a token, then tries to swap the code for tokens with the PKCE verifier
+// and no client secret. The log records the status, the error words and whether each token came back,
+// never a token or the code; nothing from the answer is kept.
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function exp1Start() {
+  const cid = store.get('cid');
+  if (!cid) { log('클라이언트 ID 를 먼저 저장하세요', false); return; }
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const state = 'e1' + Math.random().toString(36).slice(2);
+  store.set('pkce', { state, verifier, t0: Date.now() });
+  log('EXP 1 START: 구글로 페이지 이동 (response_type=code, PKCE S256, access_type=offline, prompt=consent)');
+  const q = new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, state,
+    code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent' });
+  const hint = store.get('hint');
+  if (hint) q.set('login_hint', hint);
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
+}
+// Returns true when this page load is the way back from experiment 1; the exchange itself goes on after.
+function takeCodeAnswer() {
+  const s = new URLSearchParams(location.search);
+  if (!s.get('state') || !(s.get('code') || s.get('error'))) return false;
+  history.replaceState(null, '', REDIRECT);          // the code must not stay in the address
+  const p = store.get('pkce') || {};
+  store.set('pkce', null);
+  if (s.get('state') !== p.state) { log('EXP 1 FAILED: 돌아왔지만 state 가 달라 버림', false); return true; }
+  if (s.get('error')) { log(`EXP 1 FAILED: 구글이 코드를 주지 않음: ${s.get('error')}`, false); return true; }
+  log('EXP 1: 코드 받음. 비밀 값(client secret) 없이 토큰으로 바꾸기를 시도함', true);
+  const body = new URLSearchParams({ client_id: store.get('cid'), code: s.get('code'), code_verifier: p.verifier,
+    grant_type: 'authorization_code', redirect_uri: REDIRECT });
+  fetch('https://oauth2.googleapis.com/token', { method: 'POST', body })
+    .then(async (r) => {
+      const j = await r.json().catch(() => ({}));
+      log(`EXP 1: 응답 HTTP ${r.status}; error=${j.error || '(없음)'}; error_description=${j.error_description || '(없음)'}`);
+      log(`EXP 1: access_token ${j.access_token ? '있음' : '없음'}; refresh_token ${j.refresh_token ? '있음' : '없음'}; expires_in=${j.expires_in ?? '(없음)'}`, !!j.access_token);
+      log('EXP 1 DONE');
+    })
+    .catch((e) => log(`EXP 1 FAILED: 요청이 가지 못함: ${String(e.message || e).slice(0, 120)}`, false));
+  return true;
+}
+$('e1').onclick = () => exp1Start();
+
 window.addEventListener('load', () => {
   const standalone = matchMedia('(display-mode: standalone)').matches;
-  const back = takeRedirectAnswer();
+  const back = takeRedirectAnswer() || takeCodeAnswer();
   const t = store.get('token');
   const modeB = !!store.get('modeB');
   log(`앱 열림: ${standalone ? '설치된 앱' : '브라우저 탭'}, ${navigator.userAgent.match(/Android [\d.]+|iPhone OS [\d_]+|Mac OS X [\d_]+|Windows NT [\d.]+/)?.[0] || ''}, 방식 ${modeB ? 'B(페이지 이동)' : 'A(창)'}${back ? ', 구글에서 돌아옴' : ''}`);
