@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0B0B0C">
+<link rel="manifest" href="manifest.webmanifest">
+<title>owlfolio pull test</title>
+<style>
+  html, body { margin: 0; background: #0B0B0C; color: #EDEDED; font: 16px/1.5 system-ui, sans-serif; }
+  main { padding: 16px; min-height: 160vh; }
+  button { display: block; width: 100%; margin: 10px 0; padding: 14px; font-size: 16px; border: 0; border-radius: 10px; background: #FF9F1C; color: #0B0B0C; font-weight: 700; }
+  button.sub { background: #26262A; color: #EDEDED; font-weight: 400; }
+  #state { padding: 12px; border-radius: 10px; background: #17171A; margin: 10px 0; font-weight: 700; }
+  #log { white-space: pre-wrap; font: 12px/1.5 ui-monospace, monospace; color: #B8B8B8; margin-top: 12px; }
+  p { color: #B8B8B8; }
+</style>
+</head>
+<body>
+<main>
+  <h1>#157 실험 11: 당겨서 새로 고침</h1>
+  <p>버리는 시험 페이지입니다. 구글에 로그인하지 않고, 아무 데도 보내지 않습니다. 화면 맨 위에서 손가락으로 아래로 끝까지 당겼다 놓으세요. 페이지가 다시 열리면 기록에 "열림" 줄이 하나 더 생깁니다.</p>
+  <div id="state"></div>
+  <button id="toggle"></button>
+  <button class="sub" id="copy">기록 복사</button>
+  <button class="sub" id="clear">기록 지우기</button>
+  <div id="log"></div>
+</main>
+<script>
+// Experiment 11 of owlfolio#157: does a pull down reload the page, and does overscroll-behavior-y: contain stop it.
+// Every page load writes one line, so a reload shows as a new "열림" line. A pull is logged from the touch
+// events, so "pulled, no reload" can be told from "did not pull". Nothing leaves the phone.
+const get = (k, d) => { try { return JSON.parse(localStorage.getItem('pull.' + k)) ?? d; } catch { return d; } };
+const set = (k, v) => localStorage.setItem('pull.' + k, JSON.stringify(v));
+const $ = (id) => document.getElementById(id);
+function log(msg) {
+  const lines = get('log', []);
+  lines.push(`${new Date().toLocaleString('sv-SE')} ${msg}`);
+  set('log', lines.slice(-200));
+  $('log').textContent = lines.slice(-60).reverse().join('\n');
+}
+function apply() {
+  const on = !!get('contain', false);
+  document.documentElement.style.overscrollBehaviorY = on ? 'contain' : '';
+  document.body.style.overscrollBehaviorY = on ? 'contain' : '';
+  $('state').textContent = on ? '지금: 막기 켬 (overscroll-behavior-y: contain)' : '지금: 막기 끔 (브라우저 기본)';
+  $('toggle').textContent = on ? '막기 끄기' : '막기 켜기';
+  return on;
+}
+$('toggle').onclick = () => { set('contain', !get('contain', false)); log(`막기 ${apply() ? '켬' : '끔'}`); };
+$('copy').onclick = () => navigator.clipboard.writeText(get('log', []).join('\n')).then(() => log('기록 복사함'));
+$('clear').onclick = () => { set('log', []); set('n', 0); log('기록 지움'); };
+
+let startY = null, maxDy = 0;
+addEventListener('touchstart', (e) => { startY = scrollY <= 0 ? e.touches[0].clientY : null; maxDy = 0; }, { passive: true });
+addEventListener('touchmove', (e) => { if (startY !== null) maxDy = Math.max(maxDy, e.touches[0].clientY - startY); }, { passive: true });
+addEventListener('touchend', () => { if (startY !== null && maxDy > 120) log(`맨 위에서 아래로 당김 ${Math.round(maxDy)}px (막기 ${get('contain', false) ? '켬' : '끔'})`); startY = null; }, { passive: true });
+
+const n = get('n', 0) + 1;
+set('n', n);
+const on = apply();
+const standalone = matchMedia('(display-mode: standalone)').matches;
+const os = navigator.userAgent.match(/Android [\d.]+|iPhone OS [\d_]+|Mac OS X [\d_]+|Windows NT [\d.]+/)?.[0] || '';
+const chrome = navigator.userAgent.match(/Chrome\/[\d]+/)?.[0] || '';
+log(`열림 #${n}: ${standalone ? '설치된 앱' : '브라우저 탭'}, ${os}, ${chrome}, 막기 ${on ? '켬' : '끔'}`);
+</script>
+</body>
+</html>
