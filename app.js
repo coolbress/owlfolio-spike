@@ -1061,7 +1061,7 @@ async function samplePattern(id) {
 }
 // Trades in the sample's own column mix, cycled, dated evenly from 2016-01-04 to 2026-11-30 in row order, each with a
 // new ID. Writes RAW in chunks, at most one request every 1.5 seconds. Returns the deposits it added.
-async function fillRows(id, pattern, segs, tag, chunk = 2500) {
+async function fillRows(id, pattern, segs, tag, chunk = 2500, rng = IN) {
   const total = segs.reduce((n, [a, b]) => n + b - a + 1, 0);
   const d0 = serial(2016, 1, 4), d1 = serial(2026, 11, 30);
   let i = 0, dep = 0, last = 0;
@@ -1081,7 +1081,7 @@ async function fillRows(id, pattern, segs, tag, chunk = 2500) {
       if (gap > 0) await sleep(gap);
       last = Date.now();
       const body = JSON.stringify({ values: rows });
-      await api(`${SHEETS}${id}/values/${enc(IN(`A${s}:L${e}`))}?valueInputOption=RAW`, { method: 'PUT', headers: JSONH, body });
+      await api(`${SHEETS}${id}/values/${enc(rng(`A${s}:L${e}`))}?valueInputOption=RAW`, { method: 'PUT', headers: JSONH, body });
       log(`  A${s}:L${e} ${rows.length}줄 씀 (요청 ${Math.round(bytesOf(body) / 1024)}KB, ${Date.now() - last}ms)`);
     }
     depBy[depBy.length - 1] += dep;
@@ -1252,6 +1252,74 @@ async function exp6() {
   say(6, `거래 20,000줄 (5~${LAST.toLocaleString()}행) 채운 뒤 순입금 ${w.ok ? `맞음, 마지막 쓰기부터 ${w.ms}ms` : `10분 안에 맞지 않음 (${fmt(w.v.net)}, 바라는 값 ${want})`}; ID 찬 줄 ${cnt}`);
   say(6, `끝 줄 없는 읽기 A5:L UNFORMATTED: ${all.nrows}줄, ${all.bytes}B, ${all.ms}ms; 1만 줄 ${half.bytes}B ${half.ms}ms; owl_trades 1,000줄 ${one.bytes}B ${one.ms}ms; 둘로 나눈 한 요청 ${two.bytes}B ${two.ms}ms`);
   say(6, `압축 (끝 줄 없는 읽기): ${all.wire}`);
+}
+
+// ---- Exp 6, second form. The first form filled the template to 20,000 trade rows at once and the sheet stopped
+// answering reads (503 after 42 minutes). This one measures the read on a plain tab no formula reads, then grows the
+// template's trades in steps, each read cut off after 30 seconds and each step given four minutes.
+async function getT(url, ms = 30000) {
+  const t = await need(), c = new AbortController(), timer = setTimeout(() => c.abort(), ms), t0 = performance.now();
+  try {
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${t}` }, signal: c.signal });
+    const text = await r.text();
+    return { ok: r.ok, status: r.status, text, ms: Math.round(performance.now() - t0) };
+  } catch (e) { return { ok: false, status: e.name === 'AbortError' ? `${ms / 1000}초 안에 답 없음` : String(e.message || e), text: '', ms: Math.round(performance.now() - t0) }; }
+  finally { clearTimeout(timer); }
+}
+async function exp6b() {
+  const f = await fresh('6B', 'steps');
+  const id = f.id, RAW = 'raw', R = (a) => `${qs(RAW)}!${a}`, LAST = 20004;
+  const pattern = await samplePattern(id);
+  // Part 1: the size and time of the read, on 20,000 plain rows.
+  await batch(id, [{ addSheet: { properties: { title: RAW, gridProperties: { rowCount: LAST, columnCount: 12 } } } }]);
+  log(`  새 탭 '${RAW}' (${LAST}줄 × 12열, 어떤 수식도 읽지 않음) 에 거래 꼴 2만 줄을 씀`);
+  await fillRows(id, pattern, [[5, LAST]], 'exp6raw', 2500, R);
+  const base = `${SHEETS}${id}/values`, opt = 'valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER';
+  const measure = async (label, url) => {
+    performance.clearResourceTimings();
+    const res = await apiRaw(url);
+    const body = JSON.parse(res.text);
+    const nrows = body.values ? body.values.length : (body.valueRanges || []).reduce((k, x) => k + (x.values || []).length, 0);
+    const w = await wire(res);
+    log(`  읽기 ${label}: ${nrows.toLocaleString()}줄, 응답 ${res.bytes.toLocaleString()}B (${(res.bytes / 1048576).toFixed(2)}MB), ${res.ms}ms; ${w}`);
+    return { nrows, ...res, wire: w };
+  };
+  const all = await measure('raw!A5:L (끝 줄 없음, 2만 줄)', `${base}/${enc(R('A5:L'))}?${opt}`);
+  const half = await measure('raw!A5:L10004 (1만 줄)', `${base}/${enc(R('A5:L10004'))}?${opt}`);
+  const one = await measure('raw!A5:L1004 (1,000줄)', `${base}/${enc(R('A5:L1004'))}?${opt}`);
+  const two = await measure('한 요청에 둘: A5:L10004 + A10005:L', `${base}:batchGet?ranges=${enc(R('A5:L10004'))}&ranges=${enc(R('A10005:L'))}&${opt}`);
+  let past;
+  try { const r = await apiRaw(`${base}:batchGet?ranges=${enc(R('A5:L10004'))}&ranges=${enc(R(`A${LAST + 1}:L`))}&${opt}`); past = `받아들여짐 (${r.bytes}B)`; }
+  catch (e) { past = `거부 ${e.status} — ${why(e).slice(0, 200)}`; }
+  say('6B', `수식 없는 탭의 거래 꼴 2만 줄, UNFORMATTED: 끝 줄 없는 읽기 ${all.nrows}줄 ${all.bytes}B ${all.ms}ms; 1만 줄 ${half.bytes}B ${half.ms}ms; 1,000줄 ${one.bytes}B ${one.ms}ms; 둘로 나눈 한 요청 ${two.bytes}B ${two.ms}ms`);
+  say('6B', `압축 (끝 줄 없는 읽기): ${all.wire}`);
+  say('6B', `시트의 마지막 줄 아래에서 시작하는 범위 (A${LAST + 1}:L, 탭은 ${LAST}줄) 를 함께 읽기: ${past}`);
+  // Part 2: the template's own trades, grown in steps.
+  const moneyUrl = `${base}:batchGet?ranges=owl_net_deposits&ranges=${enc(CHK_A2)}&${opt}`;
+  const net = async () => { const r = await getT(moneyUrl); if (!r.ok) return { err: r.status, ms: r.ms }; const v = JSON.parse(r.text).valueRanges || []; return { net: v[0]?.values?.[0]?.[0], verdict: v[1]?.values?.[0]?.[0], ms: r.ms }; };
+  let have = pattern.length, rows = f.inputRows, cur = (await net()).net;
+  log(`  처음: 거래 ${have}줄, 순입금 ${fmt(cur)}`);
+  const steps = [];
+  for (const N of [1000, 2000, 5000, 10000]) {
+    const end = 4 + N;
+    if (rows < end) { await batch(id, [{ appendDimension: { sheetId: f.inputId, dimension: 'ROWS', length: end - rows } }]); log(`  appendDimension ${end - rows}줄: '${X.input}' ${rows} → ${end}줄`); rows = end; }
+    const { dep, n } = await fillRows(id, pattern, [[5 + have, end]], `exp6b-${N}`);
+    const want = cur + dep, t0 = Date.now();
+    let v, fails = 0;
+    for (;;) {
+      v = await net();
+      if (v.err) { fails++; log(`    ${N}줄, 쓰고 ${Math.round((Date.now() - t0) / 1000)}초: 읽기 실패 (${v.err})`, false); }
+      if (isNum(v.net) && same(v.net, want)) break;
+      if (Date.now() - t0 > 240000) break;
+      await sleep(4000);
+    }
+    const ok = isNum(v.net) && same(v.net, want), ms = Date.now() - t0;
+    log(`  거래 ${N.toLocaleString()}줄 (${n}줄 더 씀): 순입금 ${ok ? `${fmt(v.net)} 로 맞음, 쓰고 ${ms}ms, 마지막 읽기 ${v.ms}ms` : `4분 안에 맞지 않음 (마지막 ${v.err ? '읽기 실패 ' + v.err : fmt(v.net)}, 바라는 값 ${want})`}; 읽기 실패 ${fails}번; 검증 A2 ${fmt(v.verdict)}`, ok);
+    steps.push(`${N.toLocaleString()}줄 ${ok ? `${Math.round(ms / 1000)}초 (읽기 ${v.ms}ms)` : '4분 안에 안 됨'}`);
+    if (!ok) break;
+    have = N; cur = want;
+  }
+  say('6B', `양식의 거래를 늘려 가며 순입금이 맞을 때까지 (읽기마다 30초, 단계마다 4분 한도): ${steps.join(' → ')}`);
 }
 
 // ---- Exp 14: growing the block
@@ -1535,6 +1603,7 @@ $('ctMove').onclick = run(ctMove);
 $('ctTwo').onclick = run(ctTwo);
 $('e5').onclick = run(experiment(5, 15, exp5));
 $('e6').onclick = run(experiment(6, 25, exp6));
+$('e6b').onclick = run(experiment('6B', 25, exp6b));
 $('e14a').onclick = run(experiment('14A', 10, exp14api));
 $('e14b').onclick = run(experiment('14B', 5, exp14hand));
 $('e14c').onclick = run(experiment('14C', 5, exp14read));
