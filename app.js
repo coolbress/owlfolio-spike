@@ -1781,4 +1781,36 @@ window.addEventListener('load', () => {
     setTimeout(() => ask('열자마자 자동 (누름 없음)', '').catch(() => {}), 1500);
   }
 });
+// 14. What the real app's client can see in Drive. Read-only; the token stays in this function.
+const E14_CID = '640629077499-4ii24i90uqivh5tme94ugq4vh0nsdni7.apps.googleusercontent.com';
+async function e14Look() {
+  log('실제 앱의 눈으로 보기: 로그인 창을 엽니다');
+  const token = await new Promise((resolve, reject) => {
+    const c = google.accounts.oauth2.initTokenClient({ client_id: E14_CID, scope: 'https://www.googleapis.com/auth/drive.file',
+      callback: (r) => (r.access_token ? resolve(r.access_token) : reject(new Error(r.error || 'no token'))),
+      error_callback: (e) => reject(new Error(e.type || 'popup')) });
+    c.requestAccessToken({ prompt: '' });
+  });
+  const get = async (url) => {
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  };
+  const me = await get('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)');
+  const mail = me.body.user?.emailAddress || '?';
+  log(`  계정: ${mail.slice(0, 3)}…@${mail.split('@')[1] || '?'} (HTTP ${me.status})`);
+  const fields = enc('files(id,name,mimeType,trashed,createdTime,modifiedTime,parents,appProperties)');
+  const list = async (tag, q) => {
+    const r = await get(`${DRIVE}?${q ? `q=${enc(q)}&` : ''}fields=${fields}&pageSize=100`);
+    const files = r.body.files || [];
+    log(`  ${tag}: HTTP ${r.status}, ${files.length}개${r.body.error ? ` (${r.body.error.message})` : ''}`, r.status === 200);
+    files.forEach((f) => log(`     ${f.name} | ${f.mimeType.split('.').pop()} | ${f.id} | 휴지통 ${f.trashed} | 만든 때 ${f.createdTime} | 꼬리표 ${JSON.stringify(f.appProperties || null)}`));
+  };
+  const mark = "appProperties has { key='owlfolioData' and value='1' }";
+  await list('a. 앱이 볼 수 있는 모든 파일 (조건 없음)', '');
+  await list('b. 앱의 검색 그대로', `mimeType='${GSHEET}' and ${mark} and trashed=false`);
+  await list('c. 꼬리표만', mark);
+  await list('d. 시트이기만 (꼬리표 조건 없음)', `mimeType='${GSHEET}' and trashed=false`);
+  log('  — 끝 —');
+}
+document.getElementById('e14look').onclick = () => e14Look().catch((e) => log(`실제 앱의 눈으로 보기 실패: ${e.message}`, false));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
