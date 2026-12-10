@@ -1563,6 +1563,66 @@ async function exp10() {
   say(10, `1,000줄: 메시지 열의 보이는 값+글자색 ${colorAll.bytes}B, 두 이름(owl_trade_checks, owl_trade_check_levels) 값 ${twoAll.bytes}B`);
 }
 
+// ---------------------------------------------------------------- test 13 (experiment 9): copy, rename, move, bin
+// A Sheets file the app made and marked with its own key (owlfolioSpike9, never the real app's owlfolioData).
+// Nothing here deletes or bins anything; the person does that in Drive, and each check reports what the API says.
+const E9_KEY = 'owlfolioSpike9';
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+async function e9Raw(url) {
+  const t = await need();
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
+  const text = await r.text();
+  let j = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: r.status, ok: r.ok, j, text };
+}
+async function e9Create() {
+  const have = store.get('exp9.id');
+  if (have) { log(`시험 파일이 이미 기억돼 있습니다 (${have}). 새로 만들지 않음. 새로 만들려면 "기억한 파일 잊기" 를 먼저`, false); return; }
+  const name = `owlfolio spike exp9 ${new Date().toLocaleString('sv-SE').slice(0, 16).replace(' ', 'T')}`;
+  const f = await api(`${DRIVE}?fields=id,name,parents,appProperties`, { method: 'POST', headers: JSONH,
+    body: JSON.stringify({ name, mimeType: GSHEET, appProperties: { [E9_KEY]: '1' } }) });
+  store.set('exp9.id', f.id);
+  log(`시험 파일 만듦: ${f.name}`, true);
+  log(`  id ${f.id}, 꼬리표 ${JSON.stringify(f.appProperties)}, 폴더 ${JSON.stringify(f.parents)}`);
+  log(`  https://docs.google.com/spreadsheets/d/${f.id}/edit`);
+}
+function e9Forget() {
+  const had = store.get('exp9.id');
+  localStorage.removeItem('spike.exp9.id');
+  log(had ? `기억한 파일 잊음 (${had}). 드라이브의 파일은 그대로` : '기억한 파일이 없었습니다');
+}
+async function e9Check() {
+  const label = $('e9label').value.trim() || '(이름 없음)';
+  const id = store.get('exp9.id');
+  log(`── 지금 상태 확인: ${label} ──`);
+  if (!id) log('기억한 파일이 없습니다 (a, b 는 건너뜀)', false);
+  else {
+    const a = await e9Raw(`${DRIVE}/${id}?fields=${enc('id,name,trashed,explicitlyTrashed,parents,appProperties,modifiedTime,ownedByMe,capabilities(canEdit,canTrash)')}`);
+    if (a.ok) {
+      const f = a.j || {};
+      log(`  a. 기억한 ID 로 열기: HTTP ${a.status}, 이름 "${f.name}", 휴지통 ${f.trashed}, 직접 넣음 ${f.explicitlyTrashed}, 폴더 ${JSON.stringify(f.parents)}, 꼬리표 ${JSON.stringify(f.appProperties)}`, true);
+      log(`     고친 때 ${f.modifiedTime}, 내 파일 ${f.ownedByMe}, 고칠 수 있음 ${f.capabilities?.canEdit}, 휴지통에 넣을 수 있음 ${f.capabilities?.canTrash}`);
+    } else {
+      const e = a.j?.error || {};
+      log(`  a. 기억한 ID 로 열기: HTTP ${a.status}, ${e.message || a.text.slice(0, 200)}, 이유 ${e.errors?.[0]?.reason || '-'}`, false);
+    }
+    const b = await e9Raw(`${SHEETS}${id}/values/A1`);
+    if (b.ok) log(`  b. 시트 A1 읽기: HTTP ${b.status}, ${JSON.stringify(b.j?.values ?? '빈 칸')}`, true);
+    else log(`  b. 시트 A1 읽기: HTTP ${b.status}, ${b.j?.error?.message || b.text.slice(0, 200)}`, false);
+  }
+  const list = async (tag, q) => {
+    const r = await e9Raw(`${DRIVE}?q=${enc(q)}&fields=${enc('files(id,name,trashed,parents,createdTime,appProperties)')}&pageSize=50`);
+    if (!r.ok) { log(`  ${tag}: HTTP ${r.status}, ${r.j?.error?.message || r.text.slice(0, 200)}`, false); return; }
+    const files = r.j?.files || [];
+    log(`  ${tag}: ${files.length}개`, true);
+    files.forEach((f) => log(`     ${f.name} | ${f.id} | 휴지통 ${f.trashed} | 폴더 ${JSON.stringify(f.parents)}${f.id === id ? ' ← 기억한 파일' : ''}${tag.startsWith('e.') ? ` | 꼬리표 ${f.appProperties?.[E9_KEY] === '1' ? '있음' : '없음'}` : ''}`));
+  };
+  const mk = `appProperties has { key='${E9_KEY}' and value='1' }`;
+  await list('c. 꼬리표 검색 (휴지통 아님)', `${mk} and trashed = false`);
+  await list('d. 꼬리표 검색 (휴지통만)', `${mk} and trashed = true`);
+  await list('e. 이름 검색 (비교용)', "name contains 'owlfolio spike exp9'");
+}
+
 // ---------------------------------------------------------------- wiring
 let busy = false;
 const run = (f) => async () => {
@@ -1610,6 +1670,9 @@ $('e14c').onclick = run(experiment('14C', 5, exp14read));
 $('e7').onclick = run(experiment(7, 15, exp7));
 $('e8').onclick = run(experiment(8, 10, exp8));
 $('e10').onclick = run(experiment(10, 5, exp10));
+$('e9make').onclick = run(e9Create);
+$('e9forget').onclick = run(async () => e9Forget());
+$('e9check').onclick = run(e9Check);
 $('copy').onclick = () => navigator.clipboard.writeText(store.get('log', []).join('\n')).then(() => log('기록 복사함'));
 $('clear').onclick = () => { store.set('log', []); render(); };
 render();
